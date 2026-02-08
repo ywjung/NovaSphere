@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ITAM 콘솔 · 대시보드</title>
+    <link rel="stylesheet" href="/static/console.css" />
+  </head>
+  <body data-page="dashboard">
+    <div class="console-layout">
+      <aside class="sidebar">
+        <div class="brand">🧭 ITAM Console</div>
+        <nav class="nav-group">
+          <a class="nav-link" href="/landing">🏠 처음 페이지</a>
+          <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
+          <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
+          <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
+          <a class="nav-link" data-nav="excel" href="/app/excel">📁 자산 엑셀관리</a>
+          <a class="nav-link" data-nav="license-create" href="/app/licenses">🪪 라이선스 등록</a>
+          <a class="nav-link" data-nav="license-list" href="/app/licenses/list">📋 라이선스 조회</a>
+          <a class="nav-link" data-nav="license-excel" href="/app/licenses/excel">🧾 라이선스 엑셀관리</a>
+          <a class="nav-link" data-nav="help" href="/app/help">📘 도움말</a>
+        </nav>
+        <div class="sidebar-footer">© 2026 NovaSphere Asset Suite</div>
+      </aside>
+      <main class="main">
+        <section class="page-header">
+          <div>
+            <h1>대시보드</h1>
+            <div class="page-sub">자산 현황과 최근 등록 항목을 빠르게 확인합니다.</div>
+          </div>
+          <div class="action-row">
+            <button id="refreshDashboardBtn">🔄 새로고침</button>
+          </div>
+        </section>
+        <section class="card">
+          <h2>요약 지표</h2>
+          <div class="stats" id="stats"></div>
+        </section>
+        <section class="grid-2">
+          <article class="card">
+            <h2>상태 분포</h2>
+            <ul class="metric-list" id="statusDistList"></ul>
+          </article>
+          <article class="card">
+            <h2>자산 유형 분포</h2>
+            <ul class="metric-list" id="assetTypeDistList"></ul>
+          </article>
+        </section>
+        <section class="grid-2">
+          <article class="card">
+            <h2>카테고리 TOP 5</h2>
+            <ul class="metric-list" id="topCategoryList"></ul>
+          </article>
+          <article class="card">
+            <h2>위치 TOP 5</h2>
+            <ul class="metric-list" id="topLocationList"></ul>
+          </article>
+        </section>
+        <section class="card">
+          <h2>월별 등록 추이 (최근 6개월)</h2>
+          <div class="trend-list" id="monthlyTrendList"></div>
+        </section>
+        <section class="card">
+          <h2>만료/종료 임박 (60일)</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>구분</th><th>항목</th><th>만료일</th><th>D-Day</th></tr>
+              </thead>
+              <tbody id="dueSoonBody"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="card">
+          <h2>최근 등록 자산</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>태그</th><th>자산명</th><th>유형</th><th>상태</th></tr>
+              </thead>
+              <tbody id="recentAssetBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+    <script src="/static/console.js"></script>
+  </body>
+</html>

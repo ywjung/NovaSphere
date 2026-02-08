@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ITAM 콘솔 · 자산 등록</title>
+    <link rel="stylesheet" href="/static/console.css" />
+  </head>
+  <body data-page="asset-create">
+    <div class="console-layout">
+      <aside class="sidebar">
+        <div class="brand">🧭 ITAM Console</div>
+        <nav class="nav-group">
+          <a class="nav-link" href="/landing">🏠 처음 페이지</a>
+          <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
+          <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
+          <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
+          <a class="nav-link" data-nav="excel" href="/app/excel">📁 자산 엑셀관리</a>
+          <a class="nav-link" data-nav="license-create" href="/app/licenses">🪪 라이선스 등록</a>
+          <a class="nav-link" data-nav="license-list" href="/app/licenses/list">📋 라이선스 조회</a>
+          <a class="nav-link" data-nav="license-excel" href="/app/licenses/excel">🧾 라이선스 엑셀관리</a>
+          <a class="nav-link" data-nav="help" href="/app/help">📘 도움말</a>
+        </nav>
+        <div class="sidebar-footer">© 2026 NovaSphere Asset Suite</div>
+      </aside>
+      <main class="main">
+        <section class="page-header">
+          <div>
+            <h1>자산 등록</h1>
+            <div class="page-sub">자산 유형별 상세 정보를 입력해 등록합니다.</div>
+          </div>
+          <div class="action-row">
+            <a class="button-link" href="/app/assets">📦 자산 조회로 이동</a>
+          </div>
+        </section>
+        <section class="card">
+          <form id="assetForm" class="grid-form">
+            <div class="field-with-label">
+              <label class="field-label" for="assetTag">자산 태그</label>
+              <input id="assetTag" name="asset_tag" placeholder="예: LAP-0101" required />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="assetName">자산명</label>
+              <input id="assetName" name="name" placeholder="예: 개발팀 노트북" required />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="assetTypeSelect">자산 유형 (기준정보)</label>
+              <select id="assetTypeSelect" name="asset_type"><option value="">자산 유형</option></select>
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="serialNumber">시리얼 번호</label>
+              <input id="serialNumber" name="serial_number" placeholder="예: SN-ABC-1234" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="modelNumber">모델 번호</label>
+              <input id="modelNumber" name="model_number" placeholder="예: ThinkPad T14" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licensePlan">라이선스/플랜명</label>
+              <input id="licensePlan" name="license_plan" placeholder="예: M365 E3" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="purchaseDate">구매일</label>
+              <input id="purchaseDate" name="purchase_date" type="date" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="purchaseCost">구매 금액</label>
+              <input id="purchaseCost" name="purchase_cost" type="number" step="0.01" placeholder="예: 1850000" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="warrantyExpiry">보증 만료일</label>
+              <input id="warrantyExpiry" name="warranty_expiry" type="date" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="contractStartDate">계약 시작일</label>
+              <input id="contractStartDate" name="contract_start_date" type="date" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="contractEndDate">계약 종료일</label>
+              <input id="contractEndDate" name="contract_end_date" type="date" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="renewalCycle">갱신주기</label>
+              <select id="renewalCycleSelect" name="renewal_cycle"><option value="">갱신주기</option></select>
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="assetStatus">자산 상태</label>
+              <select id="assetStatus" name="status"><option value="">자산 상태</option></select>
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="categorySelect">카테고리 (기준정보)</label>
+              <select name="category_id" id="categorySelect"><option value="">카테고리</option></select>
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="vendorSelect">벤더 (기준정보)</label>
+              <select name="vendor_id" id="vendorSelect"><option value="">벤더</option></select>
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="locationSelect">위치 (기준정보)</label>
+              <select name="location_id" id="locationSelect"><option value="">위치</option></select>
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="stockTypeSelect">재고 형태 (기준정보)</label>
+              <select name="stock_type_id" id="stockTypeSelect"><option value="">재고 형태</option></select>
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="assetNotes">메모</label>
+              <textarea id="assetNotes" name="notes" placeholder="추가 설명"></textarea>
+            </div>
+            <button type="submit">💾 자산 등록</button>
+          </form>
+        </section>
+      </main>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+    <script src="/static/console.js"></script>
+  </body>
+</html>

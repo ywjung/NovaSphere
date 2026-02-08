@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ITAM 도움말</title>
+    <link rel="stylesheet" href="/static/marketing.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">📘 도움말</div>
+      <nav>
+        <a href="/landing">랜딩</a>
+        <a href="/app">관리콘솔</a>
+        <a href="/docs">API 문서</a>
+      </nav>
+    </header>
+
+    <main class="help-main">
+      <section class="help-card">
+        <h1>빠른 시작</h1>
+        <ol>
+          <li><strong>기준정보 등록</strong>: 카테고리, 벤더, 위치를 먼저 추가하세요.</li>
+          <li><strong>자산 등록</strong>: 태그/유형/상태를 설정해 자산을 생성하세요.</li>
+          <li><strong>조회</strong>: 검색어, 유형, 상태, 정렬로 목록을 필터링하세요.</li>
+          <li><strong>운영</strong>: 목록에서 할당/반납 버튼으로 상태를 전환하세요.</li>
+        </ol>
+      </section>
+
+      <section class="help-card">
+        <h2>엑셀 기능</h2>
+        <ul>
+          <li><strong>샘플 다운로드</strong>: `엑셀 샘플 다운로드` 버튼으로 템플릿을 받습니다.</li>
+          <li><strong>일괄 업로드</strong>: `.xlsx` 파일 업로드 시 중복 `asset_tag`는 건너뜁니다.</li>
+          <li><strong>내보내기</strong>: 현재 조회 조건대로 `현재 조건 엑셀 다운로드`를 사용합니다.</li>
+        </ul>
+      </section>
+
+      <section class="help-card">
+        <h2>주요 경로</h2>
+        <ul>
+          <li>랜딩: <a href="/landing">/landing</a></li>
+          <li>관리콘솔: <a href="/app">/app</a></li>
+          <li>도움말: <a href="/help">/help</a></li>
+          <li>API 문서: <a href="/docs">/docs</a></li>
+          <li>헬스체크: <a href="/health">/health</a></li>
+        </ul>
+      </section>
+
+      <section class="help-card">
+        <h2>문제 해결</h2>
+        <ul>
+          <li>페이지가 안 열리면 `docker compose ps`에서 `itam-api` 상태를 확인하세요.</li>
+          <li>엑셀 업로드 실패 시 템플릿 컬럼명(`asset_tag`, `name`)을 확인하세요.</li>
+          <li>포트 충돌 시 `docker-compose.yml`의 API 포트(현재 `8899`)를 변경하세요.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer>
+      <a href="/app">콘솔로 이동</a>
+    </footer>
+  </body>
+</html>

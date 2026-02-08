@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ITAM 콘솔 · 라이선스 조회</title>
+    <link rel="stylesheet" href="/static/console.css" />
+  </head>
+  <body data-page="license-list">
+    <div class="console-layout">
+      <aside class="sidebar">
+        <div class="brand">🧭 ITAM Console</div>
+        <nav class="nav-group">
+          <a class="nav-link" href="/landing">🏠 처음 페이지</a>
+          <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
+          <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
+          <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
+          <a class="nav-link" data-nav="excel" href="/app/excel">📁 자산 엑셀관리</a>
+          <a class="nav-link" data-nav="license-create" href="/app/licenses">🪪 라이선스 등록</a>
+          <a class="nav-link" data-nav="license-list" href="/app/licenses/list">📋 라이선스 조회</a>
+          <a class="nav-link" data-nav="license-excel" href="/app/licenses/excel">🧾 라이선스 엑셀관리</a>
+          <a class="nav-link" data-nav="help" href="/app/help">📘 도움말</a>
+        </nav>
+        <div class="sidebar-footer">© 2026 NovaSphere Asset Suite</div>
+      </aside>
+      <main class="main">
+        <section class="page-header">
+          <div>
+            <h1>라이선스 조회</h1>
+            <div class="page-sub">검색, 필터, 정렬로 라이선스 현황을 확인합니다.</div>
+          </div>
+          <div class="action-row">
+            <a class="button-link" href="/app/licenses">➕ 라이선스 등록</a>
+            <a id="licenseExportBtn" class="button-link" href="#">📤 엑셀 다운로드</a>
+            <button id="refreshLicensesBtn">🔄 조회</button>
+          </div>
+        </section>
+        <section class="card">
+          <div class="filter-row license-filter-row">
+            <input id="licenseSearchInput" placeholder="검색어 (소프트웨어명/키/벤더/비고)" />
+            <select id="licenseStatusFilter">
+              <option value="">전체 상태</option>
+              <option value="사용중">사용중</option>
+              <option value="만료">만료</option>
+            </select>
+            <select id="licenseSortBySelect">
+              <option value="id">정렬: ID</option>
+              <option value="software_name">정렬: 소프트웨어명</option>
+              <option value="vendor_name">정렬: 벤더</option>
+              <option value="seats_total">정렬: 총 수량</option>
+              <option value="seats_used">정렬: 사용 수량</option>
+              <option value="purchase_date">정렬: 구입일</option>
+              <option value="contract_end_date">정렬: 계약종료일</option>
+              <option value="renewal_date">정렬: 갱신일</option>
+              <option value="status">정렬: 상태</option>
+            </select>
+            <select id="licenseSortOrderSelect">
+              <option value="desc">내림차순</option>
+              <option value="asc">오름차순</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>소프트웨어명</th>
+                  <th>라이선스 키</th>
+                  <th>벤더</th>
+                  <th>상태</th>
+                  <th>수량(사용/총)</th>
+                  <th>가용 수량</th>
+                  <th>구입일</th>
+                  <th>구매금액</th>
+                  <th>계약종료일</th>
+                  <th>갱신일</th>
+                  <th>메모</th>
+                  <th>작업</th>
+                </tr>
+              </thead>
+              <tbody id="licenseTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div id="licenseMemoModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="licenseMemoTitle">
+      <div class="modal-backdrop" data-close-license-memo="1"></div>
+      <div class="modal-dialog">
+        <h3 id="licenseMemoTitle">라이선스 메모</h3>
+        <form id="licenseMemoForm" class="modal-form">
+          <textarea id="licenseMemoInput" rows="6" placeholder="메모를 입력하세요. 비워두고 저장하면 삭제됩니다."></textarea>
+          <div class="modal-actions">
+            <button type="button" class="ghost" id="licenseMemoCancelBtn">취소</button>
+            <button type="submit">저장</button>
+          </div>
+        </form>
+      </div>
+    </div>
+    <div id="licenseDetailModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="licenseDetailTitle">
+      <div class="modal-backdrop" data-close-license-detail="1"></div>
+      <div class="modal-dialog report-modal">
+        <h3 id="licenseDetailTitle">라이선스 상세정보 보고서</h3>
+        <div id="licenseDetailBody" class="detail-grid"></div>
+        <div class="modal-actions">
+          <button type="button" class="ghost" id="licenseDetailPrintBtn">🖨 프린트</button>
+          <button type="button" class="ghost" id="licenseDetailCloseBtn">닫기</button>
+        </div>
+      </div>
+    </div>
+    <div id="licenseEditModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="licenseEditTitle">
+      <div class="modal-backdrop" data-close-license-edit="1"></div>
+      <div class="modal-dialog report-modal">
+        <h3 id="licenseEditTitle">라이선스 정보 수정</h3>
+        <form id="licenseEditForm" class="grid-form">
+          <div class="field-with-label"><label class="field-label">소프트웨어명</label><input name="software_name" required /></div>
+          <div class="field-with-label"><label class="field-label">라이선스 키</label><input name="license_key" required /></div>
+          <div class="field-with-label"><label class="field-label">총 라이선스 수량</label><input name="seats_total" type="number" min="1" required /></div>
+          <div class="field-with-label"><label class="field-label">사용 라이선스 수량</label><input name="seats_used" type="number" min="0" required /></div>
+          <div class="field-with-label"><label class="field-label">벤더명</label><input name="vendor_name" /></div>
+          <div class="field-with-label"><label class="field-label">구입일</label><input name="purchase_date" type="date" /></div>
+          <div class="field-with-label"><label class="field-label">구매금액</label><input name="purchase_cost" type="number" min="0" step="0.01" /></div>
+          <div class="field-with-label"><label class="field-label">계약시작일</label><input name="contract_start_date" type="date" /></div>
+          <div class="field-with-label"><label class="field-label">계약종료일</label><input name="contract_end_date" type="date" /></div>
+          <div class="field-with-label"><label class="field-label">갱신일</label><input name="renewal_date" type="date" /></div>
+          <div class="field-with-label">
+            <label class="field-label">상태</label>
+            <select name="status">
+              <option value="사용중">사용중</option>
+              <option value="만료">만료</option>
+            </select>
+          </div>
+          <div class="field-with-label"><label class="field-label">메모</label><textarea name="notes" rows="4"></textarea></div>
+          <div class="asset-edit-actions">
+            <button type="submit">💾 변경 저장</button>
+            <button type="button" class="ghost" id="licenseEditCancelBtn">취소</button>
+          </div>
+        </form>
+      </div>
+    </div>
+    <div id="licenseHistoryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="licenseHistoryTitle">
+      <div class="modal-backdrop" data-close-license-history="1"></div>
+      <div class="modal-dialog report-modal">
+        <h3 id="licenseHistoryTitle">라이선스 변경 이력</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>변경일시</th><th>변경 항목</th><th>상세</th></tr></thead>
+            <tbody id="licenseHistoryBody"></tbody>
+          </table>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="ghost" id="licenseHistoryCloseBtn">닫기</button>
+        </div>
+      </div>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+    <script src="/static/console.js"></script>
+  </body>
+</html>

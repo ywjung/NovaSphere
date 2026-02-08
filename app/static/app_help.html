@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ITAM 콘솔 · 도움말</title>
+    <link rel="stylesheet" href="/static/console.css" />
+  </head>
+  <body data-page="help">
+    <div class="console-layout">
+      <aside class="sidebar">
+        <div class="brand">🧭 ITAM Console</div>
+        <nav class="nav-group">
+          <a class="nav-link" href="/landing">🏠 처음 페이지</a>
+          <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
+          <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
+          <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
+          <a class="nav-link" data-nav="excel" href="/app/excel">📁 자산 엑셀관리</a>
+          <a class="nav-link" data-nav="license-create" href="/app/licenses">🪪 라이선스 등록</a>
+          <a class="nav-link" data-nav="license-list" href="/app/licenses/list">📋 라이선스 조회</a>
+          <a class="nav-link" data-nav="license-excel" href="/app/licenses/excel">🧾 라이선스 엑셀관리</a>
+          <a class="nav-link" data-nav="help" href="/app/help">📘 도움말</a>
+        </nav>
+        <div class="sidebar-footer">© 2026 NovaSphere Asset Suite</div>
+      </aside>
+      <main class="main">
+        <section class="page-header">
+          <div>
+            <h1>도움말</h1>
+            <div class="page-sub">콘솔 주요 기능과 운영 절차를 안내합니다.</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>빠른 시작</h2>
+          <ol>
+            <li><strong>기준정보 등록</strong>: 카테고리, 벤더, 위치를 먼저 추가하세요.</li>
+            <li><strong>자산 등록</strong>: 태그, 유형, 상태를 지정하여 자산을 생성하세요.</li>
+            <li><strong>자산 조회</strong>: 검색/유형/상태/정렬로 원하는 목록을 찾으세요.</li>
+            <li><strong>운영 처리</strong>: 자산 조회 화면에서 할당/반납을 처리하세요.</li>
+          </ol>
+        </section>
+
+        <section class="card">
+          <h2>엑셀 기능</h2>
+          <ul class="list">
+            <li><strong>샘플 다운로드</strong>: 엑셀 템플릿을 받아 컬럼 형식 확인</li>
+            <li><strong>일괄 업로드</strong>: `.xlsx` 업로드로 대량 등록(중복 tag 자동 스킵)</li>
+            <li><strong>내보내기</strong>: 현재 조회 조건으로 자산 엑셀 다운로드</li>
+          </ul>
+        </section>
+
+        <section class="card">
+          <h2>주요 경로</h2>
+          <ul class="list">
+            <li><a href="/app/dashboard">/app/dashboard</a> · 대시보드</li>
+            <li><a href="/app/reference">/app/reference</a> · 기준정보 관리</li>
+            <li><a href="/app/assets/new">/app/assets/new</a> · 자산 등록</li>
+            <li><a href="/app/assets">/app/assets</a> · 자산 조회</li>
+            <li><a href="/app/excel">/app/excel</a> · 자산 엑셀관리</li>
+            <li><a href="/app/licenses">/app/licenses</a> · 라이선스 등록</li>
+            <li><a href="/app/licenses/list">/app/licenses/list</a> · 라이선스 조회</li>
+            <li><a href="/app/licenses/excel">/app/licenses/excel</a> · 라이선스 엑셀관리</li>
+          </ul>
+        </section>
+      </main>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+    <script src="/static/console.js"></script>
+  </body>
+</html>

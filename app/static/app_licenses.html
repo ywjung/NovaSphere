@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ITAM 콘솔 · 라이선스 등록</title>
+    <link rel="stylesheet" href="/static/console.css" />
+  </head>
+  <body data-page="license-create">
+    <div class="console-layout">
+      <aside class="sidebar">
+        <div class="brand">🧭 ITAM Console</div>
+        <nav class="nav-group">
+          <a class="nav-link" href="/landing">🏠 처음 페이지</a>
+          <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
+          <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
+          <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
+          <a class="nav-link" data-nav="excel" href="/app/excel">📁 자산 엑셀관리</a>
+          <a class="nav-link" data-nav="license-create" href="/app/licenses">🪪 라이선스 등록</a>
+          <a class="nav-link" data-nav="license-list" href="/app/licenses/list">📋 라이선스 조회</a>
+          <a class="nav-link" data-nav="license-excel" href="/app/licenses/excel">🧾 라이선스 엑셀관리</a>
+          <a class="nav-link" data-nav="help" href="/app/help">📘 도움말</a>
+        </nav>
+        <div class="sidebar-footer">© 2026 NovaSphere Asset Suite</div>
+      </aside>
+      <main class="main">
+        <section class="page-header">
+          <div>
+            <h1>라이선스 등록</h1>
+            <div class="page-sub">소프트웨어 라이선스를 신규 등록합니다.</div>
+          </div>
+          <div class="action-row">
+            <a class="button-link" href="/app/licenses/list">📋 라이선스 조회로 이동</a>
+          </div>
+        </section>
+        <section class="card">
+          <h2>라이선스 등록</h2>
+          <form id="licenseForm" class="grid-form">
+            <div class="field-with-label">
+              <label class="field-label" for="licenseSoftwareName">소프트웨어명</label>
+              <input id="licenseSoftwareName" name="software_name" placeholder="예: Microsoft 365 E3" required />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licenseKey">라이선스 키</label>
+              <input id="licenseKey" name="license_key" placeholder="예: LIC-XXXX-YYYY" required />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licenseSeatsTotal">총 라이선스 수량</label>
+              <input id="licenseSeatsTotal" name="seats_total" type="number" min="1" placeholder="예: 100" required />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licenseSeatsUsed">사용 라이선스 수량</label>
+              <input id="licenseSeatsUsed" name="seats_used" type="number" min="0" placeholder="예: 72" value="0" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licenseVendorName">벤더명</label>
+              <input id="licenseVendorName" name="vendor_name" placeholder="예: Microsoft" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licensePurchaseDate">구입일</label>
+              <input id="licensePurchaseDate" name="purchase_date" type="date" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licensePurchaseCost">구매금액</label>
+              <input id="licensePurchaseCost" name="purchase_cost" type="number" min="0" step="0.01" placeholder="예: 12000000" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licenseContractStartDate">계약시작일</label>
+              <input id="licenseContractStartDate" name="contract_start_date" type="date" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licenseContractEndDate">계약종료일</label>
+              <input id="licenseContractEndDate" name="contract_end_date" type="date" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licenseRenewalDate">갱신일</label>
+              <input id="licenseRenewalDate" name="renewal_date" type="date" />
+            </div>
+              <div class="field-with-label">
+                <label class="field-label" for="licenseStatus">상태</label>
+                <select id="licenseStatus" name="status">
+                  <option value="사용중">사용중</option>
+                  <option value="만료">만료</option>
+                </select>
+              </div>
+            <div class="field-with-label">
+              <label class="field-label" for="licenseNotes">비고</label>
+              <textarea id="licenseNotes" name="notes" placeholder="계약/구매 관련 메모"></textarea>
+            </div>
+            <button type="submit">💾 라이선스 등록</button>
+          </form>
+        </section>
+      </main>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+    <script src="/static/console.js"></script>
+  </body>
+</html>

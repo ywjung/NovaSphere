@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ITAM 콘솔 · 라이선스 엑셀관리</title>
+    <link rel="stylesheet" href="/static/console.css" />
+  </head>
+  <body data-page="license-excel">
+    <div class="console-layout">
+      <aside class="sidebar">
+        <div class="brand">🧭 ITAM Console</div>
+        <nav class="nav-group">
+          <a class="nav-link" href="/landing">🏠 처음 페이지</a>
+          <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
+          <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
+          <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
+          <a class="nav-link" data-nav="excel" href="/app/excel">📁 자산 엑셀관리</a>
+          <a class="nav-link" data-nav="license-create" href="/app/licenses">🪪 라이선스 등록</a>
+          <a class="nav-link" data-nav="license-list" href="/app/licenses/list">📋 라이선스 조회</a>
+          <a class="nav-link" data-nav="license-excel" href="/app/licenses/excel">🧾 라이선스 엑셀관리</a>
+          <a class="nav-link" data-nav="help" href="/app/help">📘 도움말</a>
+        </nav>
+        <div class="sidebar-footer">© 2026 NovaSphere Asset Suite</div>
+      </aside>
+      <main class="main">
+        <section class="page-header">
+          <div>
+            <h1>라이선스 엑셀관리</h1>
+            <div class="page-sub">샘플 다운로드 및 라이선스 일괄 업로드를 수행합니다.</div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="excel-row">
+            <a class="button-link" href="/api/v1/licenses/excel-template">📥 샘플 다운로드</a>
+            <form id="licenseExcelImportForm" class="excel-form">
+              <div id="licenseExcelDropzone" class="dropzone">
+                <strong>파일을 여기에 끌어다 놓으세요</strong>
+                <span>또는 클릭해서 파일을 선택하세요</span>
+              </div>
+              <input id="licenseExcelFileInput" type="file" accept=".xlsx" hidden />
+              <button type="submit">⤴️ 엑셀 업로드</button>
+            </form>
+          </div>
+          <p id="licenseExcelSelectedFile" class="page-sub">선택된 파일 없음</p>
+          <p class="page-sub">필수 컬럼: 소프트웨어명, 라이선스 키, 총 라이선스 수량. 중복 키는 자동 건너뜁니다.</p>
+        </section>
+      </main>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+    <script src="/static/console.js"></script>
+  </body>
+</html>

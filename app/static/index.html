@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IT 자산관리 콘솔</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="hero">
+      <h1><span class="icon">🧭</span> IT 자산관리 콘솔</h1>
+      <p>자산, 할당, 소프트웨어 라이선스를 한 화면에서 관리합니다.</p>
+    </header>
+
+    <main class="layout">
+      <section class="card">
+        <h2><span class="icon">📊</span> 대시보드</h2>
+        <div class="stats" id="stats"></div>
+        <button id="refreshSummaryBtn"><span class="icon">🔄</span> 요약 새로고침</button>
+      </section>
+
+      <section class="card">
+        <h2><span class="icon">🧩</span> 기준정보</h2>
+        <form id="categoryForm" class="inline-form">
+          <input name="name" placeholder="카테고리명" required />
+          <button type="submit"><span class="icon">➕</span> 카테고리 추가</button>
+        </form>
+        <form id="vendorForm" class="inline-form">
+          <input name="name" placeholder="벤더명" required />
+          <button type="submit"><span class="icon">➕</span> 벤더 추가</button>
+        </form>
+        <form id="locationForm" class="inline-form">
+          <input name="name" placeholder="위치명" required />
+          <button type="submit"><span class="icon">➕</span> 위치 추가</button>
+        </form>
+      </section>
+
+      <section class="card wide">
+        <h2><span class="icon">📝</span> 자산 등록</h2>
+        <form id="assetForm" class="grid-form">
+          <input name="asset_tag" placeholder="자산 태그 (예: LAP-0101)" required />
+          <input name="name" placeholder="자산명" required />
+          <select name="asset_type">
+            <option value="hardware">하드웨어</option>
+            <option value="software">소프트웨어</option>
+            <option value="subscription">서브스크립션</option>
+            <option value="other">기타</option>
+          </select>
+          <input name="serial_number" placeholder="시리얼 번호" />
+          <input name="model_number" placeholder="모델 번호" />
+          <input name="license_plan" placeholder="라이선스/플랜명" />
+          <input name="purchase_date" type="date" />
+          <input name="purchase_cost" type="number" step="0.01" placeholder="구매 금액" />
+          <input name="warranty_expiry" type="date" />
+          <input name="contract_start_date" type="date" />
+          <input name="contract_end_date" type="date" />
+          <input name="renewal_cycle" placeholder="갱신주기 (monthly/yearly/one_time)" />
+          <select name="status" id="statusSelect">
+            <option value="in_stock">재고</option>
+            <option value="assigned">할당됨</option>
+            <option value="maintenance">유지보수</option>
+            <option value="retired">퇴역</option>
+            <option value="disposed">폐기</option>
+          </select>
+          <select name="category_id" id="categorySelect"><option value="">카테고리</option></select>
+          <select name="vendor_id" id="vendorSelect"><option value="">벤더</option></select>
+          <select name="location_id" id="locationSelect"><option value="">위치</option></select>
+          <textarea name="notes" placeholder="비고"></textarea>
+          <button type="submit"><span class="icon">💾</span> 자산 등록</button>
+        </form>
+      </section>
+
+      <section class="card wide">
+        <div class="row-between">
+          <h2><span class="icon">📦</span> 자산 목록</h2>
+          <div class="asset-top-actions">
+            <a class="button-link" id="assetExportBtn" href="#"><span class="icon">📤</span> 현재 조건 엑셀 다운로드</a>
+            <button id="refreshAssetsBtn"><span class="icon">🔍</span> 조회</button>
+          </div>
+        </div>
+        <div class="filter-row">
+          <input id="assetSearchInput" placeholder="검색어 (태그/자산명/시리얼/모델/비고)" />
+          <select id="assetTypeFilter">
+            <option value="">전체 유형</option>
+            <option value="hardware">하드웨어</option>
+            <option value="software">소프트웨어</option>
+            <option value="subscription">서브스크립션</option>
+            <option value="other">기타</option>
+          </select>
+          <select id="assetStatusFilter">
+            <option value="">전체 상태</option>
+            <option value="in_stock">재고</option>
+            <option value="assigned">할당됨</option>
+            <option value="maintenance">유지보수</option>
+            <option value="retired">퇴역</option>
+            <option value="disposed">폐기</option>
+          </select>
+          <select id="assetSortBySelect">
+            <option value="id">정렬: ID</option>
+            <option value="asset_tag">정렬: 태그</option>
+            <option value="name">정렬: 자산명</option>
+            <option value="asset_type">정렬: 유형</option>
+            <option value="status">정렬: 상태</option>
+            <option value="purchase_date">정렬: 구매일</option>
+            <option value="purchase_cost">정렬: 구매금액</option>
+            <option value="contract_end_date">정렬: 계약만료일</option>
+            <option value="created_at">정렬: 등록일</option>
+          </select>
+          <select id="assetSortOrderSelect">
+            <option value="desc">내림차순</option>
+            <option value="asc">오름차순</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>🆔 ID</th>
+                <th>🏷️ Tag</th>
+                <th>📄 자산명</th>
+                <th>🧱 유형</th>
+                <th>🚦 상태</th>
+                <th>🔑 플랜/라이선스</th>
+                <th>📅 계약만료</th>
+                <th>🗂️ 카테고리</th>
+                <th>🏢 벤더</th>
+                <th>📍 위치</th>
+                <th>⚙️ 작업</th>
+              </tr>
+            </thead>
+            <tbody id="assetTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card wide">
+        <h2><span class="icon">📁</span> 엑셀 일괄 등록</h2>
+        <div class="excel-row">
+          <a class="button-link" href="/api/v1/assets/excel-template"><span class="icon">📥</span> 엑셀 샘플 다운로드</a>
+          <form id="excelImportForm" class="excel-form">
+            <input id="excelFileInput" type="file" accept=".xlsx" required />
+            <button type="submit"><span class="icon">⤴️</span> 엑셀 업로드</button>
+          </form>
+        </div>
+        <p class="helper">샘플 파일의 컬럼명을 유지한 채로 업로드하세요. 중복 asset_tag는 건너뜁니다.</p>
+      </section>
+
+      <section class="card">
+        <h2><span class="icon">🪪</span> 라이선스 등록</h2>
+        <form id="licenseForm" class="grid-form">
+          <input name="software_name" placeholder="소프트웨어명" required />
+          <input name="license_key" placeholder="라이선스 키" required />
+          <input name="seats_total" type="number" min="1" placeholder="총 좌석 수" required />
+          <input name="seats_used" type="number" min="0" placeholder="사용 좌석 수" value="0" />
+          <input name="renewal_date" type="date" />
+          <select name="status">
+            <option value="active">사용중</option>
+            <option value="expired">만료</option>
+          </select>
+          <button type="submit"><span class="icon">💾</span> 라이선스 등록</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
+          <h2><span class="icon">📚</span> 라이선스 목록</h2>
+          <button id="refreshLicensesBtn"><span class="icon">🔄</span> 라이선스 새로고침</button>
+        </div>
+        <ul id="licenseList" class="list"></ul>
+      </section>
+    </main>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
