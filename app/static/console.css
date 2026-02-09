@@ -850,6 +850,12 @@ button.ghost:hover,
   color: #8f2424;
 }
 
+.status-chip.status-default {
+  border-color: #cad2de;
+  background: #f2f5f9;
+  color: #3a4a5d;
+}
+
 .report-meta {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1053,6 +1059,18 @@ td code {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.license-tone-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.license-tone-select {
+  width: auto;
+  min-width: 106px;
+  padding: 6px 8px;
 }
 
 .drag-handle {

@@ -31,6 +31,22 @@ const licenseStatusLabelMap = {
   expired: '만료',
 };
 
+const licenseToneLabelMap = {
+  default: '기본',
+  info: '정보',
+  success: '정상',
+  warning: '주의',
+  danger: '위험',
+};
+
+const licenseToneClassMap = {
+  default: 'status-default',
+  info: 'status-assigned',
+  success: 'status-in-stock',
+  warning: 'status-maintenance',
+  danger: 'status-disposed',
+};
+
 function showToast(message, isError = false) {
   if (!toastEl) return;
   toastEl.textContent = message;
@@ -773,8 +789,22 @@ function initReferencePage() {
   const renderReferenceList = (el, items, type) => {
     if (!el) return;
     el.innerHTML = items
-      .map(
-        (item) => `
+      .map((item) => {
+        const toneControl =
+          type === 'license-statuses'
+            ? `<span class="license-tone-wrap">
+                <select class="license-tone-select" data-ref-type="${type}" data-ref-id="${item.id}" data-action="tone-select">
+                  ${Object.keys(licenseToneLabelMap)
+                    .map(
+                      (tone) =>
+                        `<option value="${tone}" ${item.badge_tone === tone ? 'selected' : ''}>${licenseToneLabelMap[tone]}</option>`
+                    )
+                    .join('')}
+                </select>
+                <button class="ghost" title="톤 저장" data-ref-type="${type}" data-ref-id="${item.id}" data-action="tone-save">색상저장</button>
+              </span>`
+            : '';
+        return `
         <li class="ref-item" data-ref-type="${type}" data-ref-id="${item.id}">
           <div class="ref-row">
             <div class="ref-main">
@@ -782,6 +812,7 @@ function initReferencePage() {
                 <span class="dot-grid" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
               </span>
               <span class="ref-name">${item.name}</span>
+              ${toneControl}
               <span class="usage-badge">사용 ${item.usage_count ?? 0}</span>
             </div>
             <div class="ref-actions">
@@ -794,8 +825,8 @@ function initReferencePage() {
             </div>
           </div>
         </li>
-      `
-      )
+      `;
+      })
       .join('');
   };
 
@@ -903,7 +934,12 @@ function initReferencePage() {
   bindSimpleForm('stockTypeForm', '/api/v1/stock-types', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
   bindSimpleForm('assetTypeForm', '/api/v1/asset-types', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
   bindSimpleForm('assetStatusForm', '/api/v1/asset-statuses', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
-  bindSimpleForm('licenseStatusForm', '/api/v1/license-statuses', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
+  bindSimpleForm(
+    'licenseStatusForm',
+    '/api/v1/license-statuses',
+    (fd) => ({ name: fd.get('name'), description: null, badge_tone: fd.get('badge_tone') || 'info' }),
+    refreshRefs
+  );
   bindSimpleForm('renewalCycleForm', '/api/v1/renewal-cycles', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
 
   const onMove = async (event) => {
@@ -925,6 +961,13 @@ function initReferencePage() {
         editNameInput?.focus();
         editNameInput?.select();
         return;
+      } else if (action === 'tone-save') {
+        const select = target
+          .closest('.ref-item')
+          ?.querySelector('select[data-action="tone-select"]');
+        const badgeTone = select instanceof HTMLSelectElement ? select.value : '';
+        if (!badgeTone) return showToast('톤을 선택하세요.', true);
+        await api(`/api/v1/${type}/${id}/style`, { method: 'PATCH', body: JSON.stringify({ badge_tone: badgeTone }) });
       } else if (action === 'delete') {
         await api(`/api/v1/${type}/${id}`, { method: 'DELETE' });
       } else if (direction) {
@@ -1703,6 +1746,7 @@ function initLicenseListPage() {
   const numberSortFields = new Set(['id', 'seats_total', 'seats_used', 'purchase_cost']);
   let cache = [];
   let licenseStatuses = [];
+  let licenseStatusToneByCode = {};
   const memoState = { licenseId: null };
   const detailState = { license: null };
   const editState = { licenseId: null };
@@ -1710,7 +1754,8 @@ function initLicenseListPage() {
   const statusBadge = (status) => {
     const code = status || '';
     const label = licenseStatusLabelMap[code] || code || '-';
-    const klass = code === 'expired' || code === '만료' ? 'status-disposed' : 'status-in-stock';
+    const tone = licenseStatusToneByCode[code];
+    const klass = licenseToneClassMap[tone] || (code === 'expired' || code === '만료' ? 'status-disposed' : 'status-in-stock');
     return `<span class="status-chip ${klass}">${label}</span>`;
   };
 
@@ -1777,7 +1822,9 @@ function initLicenseListPage() {
 
   const renderDetail = (license) => {
     if (!detailBody) return;
-    const statusClass = license.status === 'expired' || license.status === '만료' ? 'status-disposed' : 'status-in-stock';
+    const statusTone = licenseStatusToneByCode[license.status];
+    const statusClass =
+      licenseToneClassMap[statusTone] || (license.status === 'expired' || license.status === '만료' ? 'status-disposed' : 'status-in-stock');
     const basicRows = [
       ['ID', license.id],
       ['소프트웨어명', license.software_name],
@@ -2077,6 +2124,7 @@ function initLicenseListPage() {
     try {
       const prevStatus = statusFilter?.value || '';
       licenseStatuses = await api('/api/v1/license-statuses');
+      licenseStatusToneByCode = Object.fromEntries(licenseStatuses.map((s) => [s.name, s.badge_tone || 'info']));
       setLicenseStatusOptions();
       if (statusFilter && prevStatus) statusFilter.value = prevStatus;
       cache = await api(`/api/v1/licenses?${queryString()}`);

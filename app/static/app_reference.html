@@ -69,6 +69,13 @@
             <p class="guide-text">라이선스의 운영 상태를 등록합니다. 라이선스 등록/조회/엑셀 업로드에서 동일하게 사용됩니다. 예: <code>사용중</code>, <code>만료</code>, <code>일시중지</code></p>
             <form id="licenseStatusForm" class="inline-form">
               <input name="name" placeholder="라이선스 상태명 (예: 사용중)" required />
+              <select name="badge_tone" aria-label="배지 색상">
+                <option value="info">정보(파랑)</option>
+                <option value="success">정상(초록)</option>
+                <option value="warning">주의(주황)</option>
+                <option value="danger">위험(빨강)</option>
+                <option value="default">기본(회색)</option>
+              </select>
               <button type="submit">➕ 추가</button>
             </form>
             <ul id="refLicenseStatusList" class="list"></ul>

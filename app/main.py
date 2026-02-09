@@ -260,6 +260,7 @@ def ensure_schema_updates():
         "ALTER TABLE software_licenses ADD COLUMN IF NOT EXISTS contract_start_date DATE",
         "ALTER TABLE software_licenses ADD COLUMN IF NOT EXISTS contract_end_date DATE",
         "ALTER TABLE software_licenses ADD COLUMN IF NOT EXISTS notes TEXT",
+        "ALTER TABLE license_status_refs ADD COLUMN IF NOT EXISTS badge_tone VARCHAR(20) DEFAULT 'info' NOT NULL",
         "UPDATE categories SET sort_order = id WHERE sort_order = 1000",
         "UPDATE vendors SET sort_order = id WHERE sort_order = 1000",
         "UPDATE locations SET sort_order = id WHERE sort_order = 1000",
@@ -331,13 +332,26 @@ def ensure_default_references():
             "사용중": "현재 사용 가능한 상태",
             "만료": "계약/라이선스가 만료된 상태",
         }
+        license_status_tone = {
+            "사용중": "success",
+            "만료": "danger",
+        }
         for order, name in enumerate(SAMPLE_REFERENCE_DATA["license_statuses"], start=1):
             found = db.query(models.LicenseStatusRef).filter(models.LicenseStatusRef.name == name).first()
             if found:
                 if not found.description:
                     found.description = license_status_desc.get(name)
+                if not found.badge_tone:
+                    found.badge_tone = license_status_tone.get(name, "info")
                 continue
-            db.add(models.LicenseStatusRef(name=name, description=license_status_desc.get(name), sort_order=order))
+            db.add(
+                models.LicenseStatusRef(
+                    name=name,
+                    description=license_status_desc.get(name),
+                    badge_tone=license_status_tone.get(name, "info"),
+                    sort_order=order,
+                )
+            )
 
         for order, name in enumerate(SAMPLE_REFERENCE_DATA["renewal_cycles"], start=1):
             found = db.query(models.RenewalCycleRef).filter(models.RenewalCycleRef.name == name).first()
@@ -851,6 +865,15 @@ def list_license_statuses(db: Session = Depends(get_db)):
 @app.patch("/api/v1/license-statuses/{license_status_id}", response_model=schemas.LicenseStatusRead, tags=["Reference Data"])
 def update_license_status_name(license_status_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_license_status_name(db, license_status_id, payload.name)
+
+
+@app.patch("/api/v1/license-statuses/{license_status_id}/style", response_model=schemas.LicenseStatusRead, tags=["Reference Data"])
+def update_license_status_style(
+    license_status_id: int,
+    payload: schemas.LicenseStatusStyleUpdate,
+    db: Session = Depends(get_db),
+):
+    return crud.update_license_status_style(db, license_status_id, payload.badge_tone)
 
 
 @app.post("/api/v1/license-statuses/{license_status_id}/move", response_model=schemas.LicenseStatusRead, tags=["Reference Data"])

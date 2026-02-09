@@ -108,6 +108,7 @@ class RenewalCycleRead(RenewalCycleCreate):
 class LicenseStatusCreate(BaseModel):
     name: str
     description: str | None = None
+    badge_tone: Literal["default", "info", "success", "warning", "danger"] = "info"
 
 
 class LicenseStatusRead(LicenseStatusCreate):
@@ -306,6 +307,10 @@ class ReferenceReorderRequest(BaseModel):
 
 class ReferenceNameUpdate(BaseModel):
     name: str
+
+
+class LicenseStatusStyleUpdate(BaseModel):
+    badge_tone: Literal["default", "info", "success", "warning", "danger"]
 
 
 class SampleReferenceSeedResult(BaseModel):

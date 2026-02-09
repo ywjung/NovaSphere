@@ -105,6 +105,7 @@ class LicenseStatusRef(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    badge_tone: Mapped[str] = mapped_column(String(20), default="info", nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=1000, nullable=False)
 
 

@@ -450,6 +450,17 @@ def update_license_status_name(db: Session, item_id: int, name: str):
     return item
 
 
+def update_license_status_style(db: Session, item_id: int, badge_tone: str):
+    item = db.query(models.LicenseStatusRef).filter(models.LicenseStatusRef.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    item.badge_tone = badge_tone
+    db.commit()
+    db.refresh(item)
+    item.usage_count = db.query(func.count(models.SoftwareLicense.id)).filter(models.SoftwareLicense.status == item.name).scalar() or 0
+    return item
+
+
 def reorder_reference(db: Session, model_cls, ids: list[int]):
     if not ids:
         raise HTTPException(status_code=400, detail="ids is required")
