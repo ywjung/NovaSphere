@@ -6,3 +6,4 @@ pydantic-settings==2.11.0
 email-validator==2.3.0
 openpyxl==3.1.5
 python-multipart==0.0.20
+pytest==8.4.2

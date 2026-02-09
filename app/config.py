@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     auth_display_name: str = "시스템 관리자"
     auth_secret_key: str = "change-this-in-production"
     session_ttl_minutes: int = 8
+    enforce_secure_defaults: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 

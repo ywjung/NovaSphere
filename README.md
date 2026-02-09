@@ -10,6 +10,7 @@
 - 소프트웨어 라이선스 관리(좌석, 만료일)
 - 대시보드 요약 API(상태별 자산, 30일 내 만료 라이선스)
 - 자산 검색/정렬, 엑셀 샘플 다운로드/일괄 업로드/등록자산 엑셀 내보내기
+- 역할 기반 접근 제어(RBAC): `admin`, `asset_manager`(쓰기), `user`(조회 중심)
 
 ## 실행
 ```bash
@@ -29,6 +30,16 @@ docker compose up --build
   - 엑셀관리: `http://localhost:8899/app/excel`
   - 라이선스: `http://localhost:8899/app/licenses`
   - 도움말: `http://localhost:8899/app/help`
+
+## 테스트
+```bash
+make test
+```
+
+## 운영 보안 가드
+- `APP_ENV=production`에서 아래 조건을 만족하지 않으면 앱이 시작되지 않습니다.
+  - `AUTH_SECRET_KEY`: 기본값 금지, 32자 이상
+  - `AUTH_PASSWORD`: 기본값 금지, 12자 이상
 
 ## 빠른 API 예시
 ```bash

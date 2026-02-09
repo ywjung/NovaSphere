@@ -38,6 +38,9 @@ static_dir = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 SESSION_COOKIE_NAME = "itam_session"
 SESSION_TTL_SECONDS = max(1, settings.session_ttl_minutes) * 60
+WRITER_ROLES = {"admin", "asset_manager"}
+WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
+WRITE_PATH_EXCEPTIONS = {"/api/v1/auth/touch", "/api/v1/auth/change-password"}
 
 
 def _b64url_encode(value: bytes) -> str:
@@ -120,13 +123,25 @@ def _find_active_user_by_username(db: Session, username: str | None):
     )
 
 
-def _is_authenticated(request: Request) -> bool:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    payload = _verify_session_token(token)
+def _get_authenticated_user(request: Request):
+    payload = _verify_session_token(request.cookies.get(SESSION_COOKIE_NAME))
     if not payload:
-        return False
+        return None
     with Session(bind=engine) as db:
-        return _find_active_user_by_username(db, payload.get("u")) is not None
+        return _find_active_user_by_username(db, payload.get("u"))
+
+
+def _is_authenticated(request: Request) -> bool:
+    return _get_authenticated_user(request) is not None
+
+
+def _enforce_production_security_defaults():
+    if not settings.enforce_secure_defaults or settings.app_env != "production":
+        return
+    if settings.auth_secret_key == "change-this-in-production" or len(settings.auth_secret_key) < 32:
+        raise RuntimeError("AUTH_SECRET_KEY must be at least 32 chars and not default in production.")
+    if settings.auth_password == "admin1234!" or len(settings.auth_password) < 12:
+        raise RuntimeError("AUTH_PASSWORD must be at least 12 chars and not default in production.")
 
 
 def _session_payload_or_401(request: Request) -> dict:
@@ -192,10 +207,20 @@ async def auth_middleware(request: Request, call_next):
     if path in public_paths or any(path.startswith(prefix) for prefix in public_prefixes):
         return await call_next(request)
 
-    if (path.startswith("/app") or path.startswith("/api/v1")) and not _is_authenticated(request):
+    current_user = _get_authenticated_user(request)
+    if (path.startswith("/app") or path.startswith("/api/v1")) and current_user is None:
         if path.startswith("/api/v1"):
             return JSONResponse(status_code=401, content={"detail": "로그인이 필요합니다."})
         return RedirectResponse(url="/login", status_code=303)
+
+    if (
+        path.startswith("/api/v1")
+        and request.method in WRITE_METHODS
+        and path not in WRITE_PATH_EXCEPTIONS
+        and current_user is not None
+        and current_user.role not in WRITER_ROLES
+    ):
+        return JSONResponse(status_code=403, content={"detail": "쓰기 권한이 필요합니다."})
 
     return await call_next(request)
 
@@ -212,6 +237,8 @@ SAMPLE_REFERENCE_DATA = {
 
 
 def ensure_schema_updates():
+    if engine.dialect.name != "postgresql":
+        return
     statements = [
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS asset_type VARCHAR(30) DEFAULT '하드웨어' NOT NULL",
         "ALTER TABLE assets ALTER COLUMN asset_type SET DEFAULT '하드웨어'",
@@ -357,6 +384,7 @@ def ensure_default_references():
 
 @app.on_event("startup")
 def on_startup():
+    _enforce_production_security_defaults()
     Base.metadata.create_all(bind=engine)
     ensure_schema_updates()
     ensure_default_references()

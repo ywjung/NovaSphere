@@ -331,13 +331,13 @@ class UserCreate(BaseModel):
     username: str
     password: str = Field(min_length=8)
     display_name: str | None = None
-    role: Literal["admin", "user"] = "user"
+    role: Literal["admin", "asset_manager", "user"] = "user"
     is_active: bool = True
 
 
 class UserUpdate(BaseModel):
     display_name: str | None = None
-    role: Literal["admin", "user"] | None = None
+    role: Literal["admin", "asset_manager", "user"] | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8)
 

@@ -1,4 +1,4 @@
-.PHONY: up down logs
+.PHONY: up down logs test
 
 up:
 	docker compose up --build
@@ -8,3 +8,6 @@ down:
 
 logs:
 	docker compose logs -f api
+
+test:
+	pytest -q
