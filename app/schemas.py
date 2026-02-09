@@ -218,7 +218,7 @@ class LicenseCreate(BaseModel):
     contract_end_date: date | None = None
     renewal_date: date | None = None
     notes: str | None = None
-    status: str = "사용중"
+    status: str | None = None
 
 
 class LicenseRead(LicenseCreate):

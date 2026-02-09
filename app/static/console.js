@@ -1638,7 +1638,15 @@ function initLicenseCreatePage() {
   const statusSelect = document.getElementById('licenseStatus');
   if (!form) return;
 
-  loadReferenceOptions({ licenseStatusSelect: statusSelect }).catch((e) => showToast(e.message, true));
+  let licenseStatusCodes = [];
+  loadReferenceOptions({ licenseStatusSelect: statusSelect })
+    .then((refs) => {
+      licenseStatusCodes = refs.licenseStatuses.map((item) => item.name);
+      if (statusSelect && !statusSelect.value && licenseStatusCodes.length > 0) {
+        statusSelect.value = licenseStatusCodes[0];
+      }
+    })
+    .catch((e) => showToast(e.message, true));
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -1656,7 +1664,7 @@ function initLicenseCreatePage() {
         contract_end_date: toNullable(fd.get('contract_end_date')),
         renewal_date: toNullable(fd.get('renewal_date')),
         notes: toNullable(fd.get('notes')),
-        status: fd.get('status') || '사용중',
+        status: fd.get('status') || licenseStatusCodes[0] || '',
       };
       await api('/api/v1/licenses', { method: 'POST', body: JSON.stringify(payload) });
       showToast('라이선스가 등록되었습니다');
@@ -1700,8 +1708,8 @@ function initLicenseListPage() {
   const editState = { licenseId: null };
 
   const statusBadge = (status) => {
-    const code = status || '사용중';
-    const label = licenseStatusLabelMap[code] || code;
+    const code = status || '';
+    const label = licenseStatusLabelMap[code] || code || '-';
     const klass = code === 'expired' || code === '만료' ? 'status-disposed' : 'status-in-stock';
     return `<span class="status-chip ${klass}">${label}</span>`;
   };
@@ -1763,7 +1771,7 @@ function initLicenseListPage() {
     editForm.elements.contract_start_date.value = license.contract_start_date || '';
     editForm.elements.contract_end_date.value = license.contract_end_date || '';
     editForm.elements.renewal_date.value = license.renewal_date || '';
-    editForm.elements.status.value = license.status || 'active';
+    editForm.elements.status.value = license.status || licenseStatuses[0]?.name || '';
     editForm.elements.notes.value = license.notes || '';
   };
 

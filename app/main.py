@@ -1043,7 +1043,7 @@ async def import_assets_excel(file: UploadFile = File(...), db: Session = Depend
 
 
 @app.get("/api/v1/licenses/excel-template", tags=["Licenses"])
-def download_license_excel_template():
+def download_license_excel_template(db: Session = Depends(get_db)):
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "licenses"
@@ -1064,6 +1064,12 @@ def download_license_excel_template():
     sheet.append(headers)
     vendors = SAMPLE_REFERENCE_DATA["vendors"]
     softwares = ["M365 E3", "Adobe Creative Cloud", "Atlassian Jira Premium", "Zoom Business", "Google Workspace"]
+    status_rows = (
+        db.query(models.LicenseStatusRef.name)
+        .order_by(models.LicenseStatusRef.sort_order.asc(), models.LicenseStatusRef.id.asc())
+        .all()
+    )
+    status_codes = [row[0] for row in status_rows] or ["사용중", "만료"]
     start_date = date(2025, 1, 1)
     for i in range(1, 81):
         software_name = softwares[(i - 1) % len(softwares)]
@@ -1074,7 +1080,7 @@ def download_license_excel_template():
         contract_start = purchase_date
         contract_end = purchase_date + timedelta(days=365)
         renewal = contract_end
-        status = "만료" if i % 9 == 0 else "사용중"
+        status = status_codes[(i - 1) % len(status_codes)]
         sheet.append(
             [
                 f"{software_name} #{i}",
@@ -1139,7 +1145,14 @@ def export_licenses_excel(
         "메모",
     ]
     sheet.append(headers)
-    status_label = {"active": "사용중", "expired": "만료"}
+    status_label = {
+        row.name: (row.description or row.name)
+        for row in db.query(models.LicenseStatusRef)
+        .order_by(models.LicenseStatusRef.sort_order.asc(), models.LicenseStatusRef.id.asc())
+        .all()
+    }
+    status_label.setdefault("active", "사용중")
+    status_label.setdefault("expired", "만료")
     for l in licenses:
         code = l.status.value if hasattr(l.status, "value") else str(l.status)
         sheet.append(

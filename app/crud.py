@@ -699,10 +699,20 @@ def checkin_asset(db: Session, asset_id: int):
 def create_license(db: Session, payload: schemas.LicenseCreate):
     if payload.seats_used > payload.seats_total:
         raise HTTPException(status_code=400, detail="seats_used cannot exceed seats_total")
-    status_ref = db.query(models.LicenseStatusRef).filter(models.LicenseStatusRef.name == payload.status).first()
+    requested_status = (payload.status or "").strip()
+    if not requested_status:
+        default_status = (
+            db.query(models.LicenseStatusRef).order_by(models.LicenseStatusRef.sort_order.asc(), models.LicenseStatusRef.id.asc()).first()
+        )
+        if not default_status:
+            raise HTTPException(status_code=400, detail="라이선스 상태 기준정보가 없습니다. 먼저 기준정보를 등록하세요.")
+        requested_status = default_status.name
+    status_ref = db.query(models.LicenseStatusRef).filter(models.LicenseStatusRef.name == requested_status).first()
     if not status_ref:
         raise HTTPException(status_code=400, detail="기준정보에 등록된 라이선스 상태만 선택할 수 있습니다.")
-    entity = models.SoftwareLicense(**payload.model_dump())
+    payload_data = payload.model_dump()
+    payload_data["status"] = requested_status
+    entity = models.SoftwareLicense(**payload_data)
     db.add(entity)
     db.commit()
     db.refresh(entity)
@@ -921,12 +931,12 @@ def _parse_asset_type(value: object) -> str:
     return type_alias.get(normalized, normalized)
 
 
-def _parse_license_status(value: object) -> str:
+def _parse_license_status(value: object) -> str | None:
     if value is None:
-        return "사용중"
+        return None
     raw = str(value).strip()
     if not raw:
-        return "사용중"
+        return None
     normalized = raw.lower()
     status_map = {
         "active": "사용중",
@@ -1105,7 +1115,13 @@ def import_licenses_from_excel(db: Session, file_bytes: bytes) -> schemas.Licens
     skipped_count = 0
     errors: list[str] = []
     existing_keys = {row[0] for row in db.query(models.SoftwareLicense.license_key).all()}
-    valid_license_statuses = {row[0] for row in db.query(models.LicenseStatusRef.name).all()}
+    license_status_rows = (
+        db.query(models.LicenseStatusRef.name)
+        .order_by(models.LicenseStatusRef.sort_order.asc(), models.LicenseStatusRef.id.asc())
+        .all()
+    )
+    valid_license_statuses = {row[0] for row in license_status_rows}
+    default_license_status = license_status_rows[0][0] if license_status_rows else None
 
     def col(row, name: str):
         i = header_index.get(name)
@@ -1142,7 +1158,9 @@ def import_licenses_from_excel(db: Session, file_bytes: bytes) -> schemas.Licens
                 purchase_cost_raw = col(row, "purchase_cost")
                 purchase_cost = float(purchase_cost_raw) if purchase_cost_raw not in (None, "") else None
 
-                parsed_status = _parse_license_status(col(row, "status"))
+                parsed_status = _parse_license_status(col(row, "status")) or default_license_status
+                if not parsed_status:
+                    raise ValueError("라이선스 상태 기준정보가 없습니다. 기준정보에서 상태를 먼저 등록하세요.")
                 if parsed_status not in valid_license_statuses:
                     raise ValueError(f"등록되지 않은 라이선스 상태입니다: {parsed_status}")
 

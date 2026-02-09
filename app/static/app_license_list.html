@@ -41,8 +41,6 @@
             <input id="licenseSearchInput" placeholder="검색어 (소프트웨어명/키/벤더/비고)" />
             <select id="licenseStatusFilter">
               <option value="">전체 상태</option>
-              <option value="사용중">사용중</option>
-              <option value="만료">만료</option>
             </select>
             <select id="licenseSortBySelect">
               <option value="id">정렬: ID</option>
@@ -126,10 +124,7 @@
           <div class="field-with-label"><label class="field-label">갱신일</label><input name="renewal_date" type="date" /></div>
           <div class="field-with-label">
             <label class="field-label">상태</label>
-            <select name="status">
-              <option value="사용중">사용중</option>
-              <option value="만료">만료</option>
-            </select>
+            <select name="status"></select>
           </div>
           <div class="field-with-label"><label class="field-label">메모</label><textarea name="notes" rows="4"></textarea></div>
           <div class="asset-edit-actions">
