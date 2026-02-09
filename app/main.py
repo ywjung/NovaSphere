@@ -1,12 +1,19 @@
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
 from datetime import date, timedelta
-from pathlib import Path
 from io import BytesIO
+from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Query, UploadFile
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openpyxl import Workbook
 from sqlalchemy import func, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import crud, models, schemas
@@ -14,9 +21,183 @@ from app.config import settings
 from app.database import Base, engine, get_db
 
 
-app = FastAPI(title=settings.app_name)
+OPENAPI_TAGS = [
+    {"name": "System", "description": "헬스체크 등 시스템 엔드포인트"},
+    {"name": "Pages", "description": "웹 페이지 라우트"},
+    {"name": "Auth", "description": "로그인/세션/내 정보"},
+    {"name": "Admin Users", "description": "관리자 사용자 관리"},
+    {"name": "Reference Data", "description": "기준정보 관리"},
+    {"name": "Assets", "description": "자산 관리/엑셀"},
+    {"name": "Licenses", "description": "라이선스 관리/엑셀"},
+    {"name": "Dashboard", "description": "대시보드 지표/모니터링"},
+]
+
+
+app = FastAPI(title=settings.app_name, openapi_tags=OPENAPI_TAGS)
 static_dir = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+SESSION_COOKIE_NAME = "itam_session"
+SESSION_TTL_SECONDS = max(1, settings.session_ttl_minutes) * 60
+
+
+def _b64url_encode(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).decode("utf-8").rstrip("=")
+
+
+def _b64url_decode(value: str) -> bytes:
+    pad = "=" * ((4 - len(value) % 4) % 4)
+    return base64.urlsafe_b64decode((value + pad).encode("utf-8"))
+
+
+def _hash_password(raw_password: str) -> str:
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", raw_password.encode("utf-8"), salt, 120000)
+    return f"{_b64url_encode(salt)}${_b64url_encode(digest)}"
+
+
+def _verify_password(raw_password: str, password_hash: str) -> bool:
+    if not raw_password or "$" not in password_hash:
+        return False
+    salt_encoded, digest_encoded = password_hash.split("$", 1)
+    try:
+        salt = _b64url_decode(salt_encoded)
+        expected = _b64url_decode(digest_encoded)
+    except Exception:  # noqa: BLE001
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", raw_password.encode("utf-8"), salt, 120000)
+    return hmac.compare_digest(digest, expected)
+
+
+def _create_session_token(username: str) -> str:
+    payload = {"u": username, "exp": int(time.time()) + SESSION_TTL_SECONDS}
+    payload_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    signature = hmac.new(settings.auth_secret_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
+    return f"{_b64url_encode(payload_bytes)}.{_b64url_encode(signature)}"
+
+
+def _verify_session_token(token: str | None) -> dict | None:
+    if not token or "." not in token:
+        return None
+    payload_encoded, signature_encoded = token.split(".", 1)
+    try:
+        payload_bytes = _b64url_decode(payload_encoded)
+        signature = _b64url_decode(signature_encoded)
+    except Exception:  # noqa: BLE001
+        return None
+    expected = hmac.new(settings.auth_secret_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
+    if not hmac.compare_digest(signature, expected):
+        return None
+    try:
+        payload = json.loads(payload_bytes.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if int(payload.get("exp", 0)) < int(time.time()):
+        return None
+    return payload
+
+
+def _set_session_cookie(response: Response, request: Request, username: str):
+    token = _create_session_token(username)
+    secure_cookie = settings.app_env == "production" and request.url.scheme == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=secure_cookie,
+        path="/",
+    )
+
+
+def _find_active_user_by_username(db: Session, username: str | None):
+    if not username:
+        return None
+    return (
+        db.query(models.AppUser)
+        .filter(models.AppUser.username == username, models.AppUser.is_active.is_(True))
+        .first()
+    )
+
+
+def _is_authenticated(request: Request) -> bool:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    payload = _verify_session_token(token)
+    if not payload:
+        return False
+    with Session(bind=engine) as db:
+        return _find_active_user_by_username(db, payload.get("u")) is not None
+
+
+def _session_payload_or_401(request: Request) -> dict:
+    payload = _verify_session_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if not payload:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    return payload
+
+
+def get_current_user(request: Request, db: Session = Depends(get_db)) -> models.AppUser:
+    payload = _session_payload_or_401(request)
+    user = _find_active_user_by_username(db, payload.get("u"))
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    return user
+
+
+def require_admin(current_user: models.AppUser = Depends(get_current_user)) -> models.AppUser:
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="관리자 권한이 필요합니다.")
+    return current_user
+
+
+def _ensure_default_admin_user():
+    with Session(bind=engine) as db:
+        user = db.query(models.AppUser).filter(models.AppUser.username == settings.auth_username).first()
+        if user:
+            if not user.display_name:
+                user.display_name = settings.auth_display_name
+            if user.role != "admin":
+                user.role = "admin"
+            if not user.is_active:
+                user.is_active = True
+            db.commit()
+            return
+        db.add(
+            models.AppUser(
+                username=settings.auth_username,
+                password_hash=_hash_password(settings.auth_password),
+                display_name=settings.auth_display_name,
+                role="admin",
+                is_active=True,
+            )
+        )
+        db.commit()
+
+
+def _active_admin_count(db: Session) -> int:
+    return (
+        db.query(func.count(models.AppUser.id))
+        .filter(models.AppUser.role == "admin", models.AppUser.is_active.is_(True))
+        .scalar()
+        or 0
+    )
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    public_paths = {"/", "/landing", "/help", "/health", "/favicon.ico", "/login", "/logout"}
+    public_prefixes = ("/static/", "/docs", "/redoc", "/openapi.json")
+
+    if path in public_paths or any(path.startswith(prefix) for prefix in public_prefixes):
+        return await call_next(request)
+
+    if (path.startswith("/app") or path.startswith("/api/v1")) and not _is_authenticated(request):
+        if path.startswith("/api/v1"):
+            return JSONResponse(status_code=401, content={"detail": "로그인이 필요합니다."})
+        return RedirectResponse(url="/login", status_code=303)
+
+    return await call_next(request)
 
 SAMPLE_REFERENCE_DATA = {
     "categories": ["Laptop", "Desktop", "Server", "Network", "Mobile", "Software", "Subscription", "Security"],
@@ -179,74 +360,223 @@ def on_startup():
     Base.metadata.create_all(bind=engine)
     ensure_schema_updates()
     ensure_default_references()
+    _ensure_default_admin_user()
 
 
-@app.get("/health")
+@app.get("/health", tags=["System"])
 def health_check():
     return {"status": "ok", "service": settings.app_name, "env": settings.app_env}
 
 
-@app.get("/")
+@app.get("/login", tags=["Pages"])
+def login_page(request: Request):
+    if _is_authenticated(request):
+        return RedirectResponse(url="/app", status_code=303)
+    return FileResponse(static_dir / "login.html")
+
+
+@app.post("/login", tags=["Pages"])
+def login_action(request: Request, username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    username = username.strip()
+    user = db.query(models.AppUser).filter(models.AppUser.username == username).first()
+    if not user or not user.is_active or not _verify_password(password, user.password_hash):
+        return RedirectResponse(url="/login?error=1", status_code=303)
+    response = RedirectResponse(url="/app", status_code=303)
+    _set_session_cookie(response, request, user.username)
+    return response
+
+
+@app.get("/logout", tags=["Pages"])
+def logout():
+    response = RedirectResponse(url="/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return response
+
+
+@app.get("/api/v1/auth/me", response_model=schemas.AuthMeRead, tags=["Auth"])
+def auth_me(request: Request, current_user: models.AppUser = Depends(get_current_user)):
+    payload = _session_payload_or_401(request)
+    remaining_seconds = max(0, int(payload.get("exp", 0)) - int(time.time()))
+    return {
+        "username": current_user.username,
+        "display_name": current_user.display_name,
+        "role": current_user.role,
+        "session_expires_in_seconds": remaining_seconds,
+        "session_ttl_seconds": SESSION_TTL_SECONDS,
+    }
+
+
+@app.post("/api/v1/auth/touch", response_model=schemas.AuthMeRead, tags=["Auth"])
+def auth_touch(request: Request, current_user: models.AppUser = Depends(get_current_user)):
+    response = JSONResponse(
+        content={
+            "username": current_user.username,
+            "display_name": current_user.display_name,
+            "role": current_user.role,
+            "session_expires_in_seconds": SESSION_TTL_SECONDS,
+            "session_ttl_seconds": SESSION_TTL_SECONDS,
+        }
+    )
+    _set_session_cookie(response, request, current_user.username)
+    return response
+
+
+@app.post("/api/v1/auth/change-password", status_code=204, tags=["Auth"])
+def auth_change_password(
+    payload: schemas.AuthPasswordChangeRequest,
+    current_user: models.AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not _verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="현재 비밀번호가 올바르지 않습니다.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(status_code=400, detail="새 비밀번호는 현재 비밀번호와 달라야 합니다.")
+    current_user.password_hash = _hash_password(payload.new_password)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/api/v1/admin/users", response_model=list[schemas.UserRead], tags=["Admin Users"])
+def admin_list_users(_: models.AppUser = Depends(require_admin), db: Session = Depends(get_db)):
+    return db.query(models.AppUser).order_by(models.AppUser.id.asc()).all()
+
+
+@app.post("/api/v1/admin/users", response_model=schemas.UserRead, tags=["Admin Users"])
+def admin_create_user(payload: schemas.UserCreate, _: models.AppUser = Depends(require_admin), db: Session = Depends(get_db)):
+    username = payload.username.strip()
+    if not username:
+        raise HTTPException(status_code=400, detail="username is required")
+    user = models.AppUser(
+        username=username,
+        password_hash=_hash_password(payload.password),
+        display_name=payload.display_name.strip() if isinstance(payload.display_name, str) and payload.display_name.strip() else None,
+        role=payload.role,
+        is_active=payload.is_active,
+    )
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="동일한 username이 이미 존재합니다.") from None
+    db.refresh(user)
+    return user
+
+
+@app.patch("/api/v1/admin/users/{user_id}", response_model=schemas.UserRead, tags=["Admin Users"])
+def admin_update_user(
+    user_id: int,
+    payload: schemas.UserUpdate,
+    current_user: models.AppUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    user = db.query(models.AppUser).filter(models.AppUser.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    updates = payload.model_dump(exclude_unset=True)
+    next_role = updates.get("role", user.role)
+    next_is_active = updates.get("is_active", user.is_active)
+    if user.role == "admin" and (next_role != "admin" or not next_is_active):
+        if _active_admin_count(db) <= 1:
+            raise HTTPException(status_code=400, detail="마지막 관리자 계정은 비활성화/권한변경할 수 없습니다.")
+
+    if "display_name" in updates:
+        value = updates["display_name"]
+        user.display_name = value.strip() if isinstance(value, str) and value.strip() else None
+    if "role" in updates and updates["role"] is not None:
+        user.role = updates["role"]
+    if "is_active" in updates and updates["is_active"] is not None:
+        user.is_active = updates["is_active"]
+    if "password" in updates and updates["password"]:
+        user.password_hash = _hash_password(updates["password"])
+
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@app.delete("/api/v1/admin/users/{user_id}", status_code=204, tags=["Admin Users"])
+def admin_delete_user(
+    user_id: int,
+    current_user: models.AppUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    user = db.query(models.AppUser).filter(models.AppUser.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.username == settings.auth_username:
+        raise HTTPException(status_code=400, detail="기본 admin 계정은 삭제할 수 없습니다.")
+    if user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="현재 로그인한 계정은 삭제할 수 없습니다.")
+    if user.role == "admin" and user.is_active and _active_admin_count(db) <= 1:
+        raise HTTPException(status_code=400, detail="마지막 관리자 계정은 삭제할 수 없습니다.")
+    db.delete(user)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/", tags=["Pages"])
 def root_page():
     return FileResponse(static_dir / "landing.html")
 
 
-@app.get("/app")
+@app.get("/app", tags=["Pages"])
 def app_page():
     return FileResponse(static_dir / "app_dashboard.html")
 
 
-@app.get("/app/dashboard")
+@app.get("/app/dashboard", tags=["Pages"])
 def app_dashboard_page():
     return FileResponse(static_dir / "app_dashboard.html")
 
 
-@app.get("/app/reference")
+@app.get("/app/reference", tags=["Pages"])
 def app_reference_page():
     return FileResponse(static_dir / "app_reference.html")
 
 
-@app.get("/app/assets/new")
+@app.get("/app/assets/new", tags=["Pages"])
 def app_asset_create_page():
     return FileResponse(static_dir / "app_asset_create.html")
 
 
-@app.get("/app/assets")
+@app.get("/app/assets", tags=["Pages"])
 def app_assets_page():
     return FileResponse(static_dir / "app_asset_list.html")
 
 
-@app.get("/app/excel")
+@app.get("/app/excel", tags=["Pages"])
 def app_excel_page():
     return FileResponse(static_dir / "app_excel.html")
 
 
-@app.get("/app/licenses")
+@app.get("/app/licenses", tags=["Pages"])
 def app_licenses_page():
     return FileResponse(static_dir / "app_licenses.html")
 
 
-@app.get("/app/licenses/list")
+@app.get("/app/licenses/list", tags=["Pages"])
 def app_licenses_list_page():
     return FileResponse(static_dir / "app_license_list.html")
 
 
-@app.get("/app/licenses/excel")
+@app.get("/app/licenses/excel", tags=["Pages"])
 def app_licenses_excel_page():
     return FileResponse(static_dir / "app_license_excel.html")
 
 
-@app.get("/landing")
+@app.get("/landing", tags=["Pages"])
 def landing_page():
     return FileResponse(static_dir / "landing.html")
 
 
-@app.get("/help")
+@app.get("/help", tags=["Pages"])
 def help_page():
     return FileResponse(static_dir / "app_help.html")
 
 
-@app.get("/app/help")
+@app.get("/app/help", tags=["Pages"])
 def app_help_page():
     return FileResponse(static_dir / "app_help.html")
 
@@ -256,257 +586,257 @@ def favicon():
     return Response(status_code=204)
 
 
-@app.post("/api/v1/categories", response_model=schemas.CategoryRead)
+@app.post("/api/v1/categories", response_model=schemas.CategoryRead, tags=["Reference Data"])
 def create_category(payload: schemas.CategoryCreate, db: Session = Depends(get_db)):
     return crud.create_category(db, payload)
 
 
-@app.get("/api/v1/categories", response_model=list[schemas.CategoryRead])
+@app.get("/api/v1/categories", response_model=list[schemas.CategoryRead], tags=["Reference Data"])
 def list_categories(db: Session = Depends(get_db)):
     return crud.list_categories(db)
 
 
-@app.patch("/api/v1/categories/{category_id}", response_model=schemas.CategoryRead)
+@app.patch("/api/v1/categories/{category_id}", response_model=schemas.CategoryRead, tags=["Reference Data"])
 def update_category_name(category_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_reference_name(db, models.Category, category_id, payload.name)
 
 
-@app.post("/api/v1/categories/{category_id}/move", response_model=schemas.CategoryRead)
+@app.post("/api/v1/categories/{category_id}/move", response_model=schemas.CategoryRead, tags=["Reference Data"])
 def move_category(category_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
     return crud.move_reference_order(db, models.Category, category_id, direction)
 
 
-@app.delete("/api/v1/categories/{category_id}", status_code=204)
+@app.delete("/api/v1/categories/{category_id}", status_code=204, tags=["Reference Data"])
 def delete_category(category_id: int, db: Session = Depends(get_db)):
     crud.delete_reference_if_unused(db, models.Category, models.Asset.category_id, category_id)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/categories/reorder", status_code=204)
+@app.post("/api/v1/categories/reorder", status_code=204, tags=["Reference Data"])
 def reorder_categories(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.Category, payload.ids)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/vendors", response_model=schemas.VendorRead)
+@app.post("/api/v1/vendors", response_model=schemas.VendorRead, tags=["Reference Data"])
 def create_vendor(payload: schemas.VendorCreate, db: Session = Depends(get_db)):
     return crud.create_vendor(db, payload)
 
 
-@app.get("/api/v1/vendors", response_model=list[schemas.VendorRead])
+@app.get("/api/v1/vendors", response_model=list[schemas.VendorRead], tags=["Reference Data"])
 def list_vendors(db: Session = Depends(get_db)):
     return crud.list_vendors(db)
 
 
-@app.patch("/api/v1/vendors/{vendor_id}", response_model=schemas.VendorRead)
+@app.patch("/api/v1/vendors/{vendor_id}", response_model=schemas.VendorRead, tags=["Reference Data"])
 def update_vendor_name(vendor_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_reference_name(db, models.Vendor, vendor_id, payload.name)
 
 
-@app.post("/api/v1/vendors/{vendor_id}/move", response_model=schemas.VendorRead)
+@app.post("/api/v1/vendors/{vendor_id}/move", response_model=schemas.VendorRead, tags=["Reference Data"])
 def move_vendor(vendor_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
     return crud.move_reference_order(db, models.Vendor, vendor_id, direction)
 
 
-@app.delete("/api/v1/vendors/{vendor_id}", status_code=204)
+@app.delete("/api/v1/vendors/{vendor_id}", status_code=204, tags=["Reference Data"])
 def delete_vendor(vendor_id: int, db: Session = Depends(get_db)):
     crud.delete_reference_if_unused(db, models.Vendor, models.Asset.vendor_id, vendor_id)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/vendors/reorder", status_code=204)
+@app.post("/api/v1/vendors/reorder", status_code=204, tags=["Reference Data"])
 def reorder_vendors(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.Vendor, payload.ids)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/locations", response_model=schemas.LocationRead)
+@app.post("/api/v1/locations", response_model=schemas.LocationRead, tags=["Reference Data"])
 def create_location(payload: schemas.LocationCreate, db: Session = Depends(get_db)):
     return crud.create_location(db, payload)
 
 
-@app.get("/api/v1/locations", response_model=list[schemas.LocationRead])
+@app.get("/api/v1/locations", response_model=list[schemas.LocationRead], tags=["Reference Data"])
 def list_locations(db: Session = Depends(get_db)):
     return crud.list_locations(db)
 
 
-@app.patch("/api/v1/locations/{location_id}", response_model=schemas.LocationRead)
+@app.patch("/api/v1/locations/{location_id}", response_model=schemas.LocationRead, tags=["Reference Data"])
 def update_location_name(location_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_reference_name(db, models.Location, location_id, payload.name)
 
 
-@app.post("/api/v1/locations/{location_id}/move", response_model=schemas.LocationRead)
+@app.post("/api/v1/locations/{location_id}/move", response_model=schemas.LocationRead, tags=["Reference Data"])
 def move_location(location_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
     return crud.move_reference_order(db, models.Location, location_id, direction)
 
 
-@app.delete("/api/v1/locations/{location_id}", status_code=204)
+@app.delete("/api/v1/locations/{location_id}", status_code=204, tags=["Reference Data"])
 def delete_location(location_id: int, db: Session = Depends(get_db)):
     crud.delete_reference_if_unused(db, models.Location, models.Asset.location_id, location_id)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/locations/reorder", status_code=204)
+@app.post("/api/v1/locations/reorder", status_code=204, tags=["Reference Data"])
 def reorder_locations(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.Location, payload.ids)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/stock-types", response_model=schemas.StockTypeRead)
+@app.post("/api/v1/stock-types", response_model=schemas.StockTypeRead, tags=["Reference Data"])
 def create_stock_type(payload: schemas.StockTypeCreate, db: Session = Depends(get_db)):
     return crud.create_stock_type(db, payload)
 
 
-@app.get("/api/v1/stock-types", response_model=list[schemas.StockTypeRead])
+@app.get("/api/v1/stock-types", response_model=list[schemas.StockTypeRead], tags=["Reference Data"])
 def list_stock_types(db: Session = Depends(get_db)):
     return crud.list_stock_types(db)
 
 
-@app.patch("/api/v1/stock-types/{stock_type_id}", response_model=schemas.StockTypeRead)
+@app.patch("/api/v1/stock-types/{stock_type_id}", response_model=schemas.StockTypeRead, tags=["Reference Data"])
 def update_stock_type_name(stock_type_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_reference_name(db, models.StockType, stock_type_id, payload.name)
 
 
-@app.post("/api/v1/stock-types/{stock_type_id}/move", response_model=schemas.StockTypeRead)
+@app.post("/api/v1/stock-types/{stock_type_id}/move", response_model=schemas.StockTypeRead, tags=["Reference Data"])
 def move_stock_type(stock_type_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
     return crud.move_reference_order(db, models.StockType, stock_type_id, direction)
 
 
-@app.delete("/api/v1/stock-types/{stock_type_id}", status_code=204)
+@app.delete("/api/v1/stock-types/{stock_type_id}", status_code=204, tags=["Reference Data"])
 def delete_stock_type(stock_type_id: int, db: Session = Depends(get_db)):
     crud.delete_reference_if_unused(db, models.StockType, models.Asset.stock_type_id, stock_type_id)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/stock-types/reorder", status_code=204)
+@app.post("/api/v1/stock-types/reorder", status_code=204, tags=["Reference Data"])
 def reorder_stock_types(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.StockType, payload.ids)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/asset-types", response_model=schemas.AssetTypeRead)
+@app.post("/api/v1/asset-types", response_model=schemas.AssetTypeRead, tags=["Reference Data"])
 def create_asset_type(payload: schemas.AssetTypeCreate, db: Session = Depends(get_db)):
     return crud.create_asset_type_ref(db, payload)
 
 
-@app.get("/api/v1/asset-types", response_model=list[schemas.AssetTypeRead])
+@app.get("/api/v1/asset-types", response_model=list[schemas.AssetTypeRead], tags=["Reference Data"])
 def list_asset_types(db: Session = Depends(get_db)):
     return crud.list_asset_type_refs(db)
 
 
-@app.patch("/api/v1/asset-types/{asset_type_id}", response_model=schemas.AssetTypeRead)
+@app.patch("/api/v1/asset-types/{asset_type_id}", response_model=schemas.AssetTypeRead, tags=["Reference Data"])
 def update_asset_type_name(asset_type_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_asset_type_name(db, asset_type_id, payload.name)
 
 
-@app.post("/api/v1/asset-types/{asset_type_id}/move", response_model=schemas.AssetTypeRead)
+@app.post("/api/v1/asset-types/{asset_type_id}/move", response_model=schemas.AssetTypeRead, tags=["Reference Data"])
 def move_asset_type(asset_type_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
     return crud.move_reference_order(db, models.AssetTypeRef, asset_type_id, direction)
 
 
-@app.delete("/api/v1/asset-types/{asset_type_id}", status_code=204)
+@app.delete("/api/v1/asset-types/{asset_type_id}", status_code=204, tags=["Reference Data"])
 def delete_asset_type(asset_type_id: int, db: Session = Depends(get_db)):
     crud.delete_asset_type_if_unused(db, asset_type_id)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/asset-types/reorder", status_code=204)
+@app.post("/api/v1/asset-types/reorder", status_code=204, tags=["Reference Data"])
 def reorder_asset_types(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.AssetTypeRef, payload.ids)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/asset-statuses", response_model=schemas.AssetStatusRead)
+@app.post("/api/v1/asset-statuses", response_model=schemas.AssetStatusRead, tags=["Reference Data"])
 def create_asset_status(payload: schemas.AssetStatusCreate, db: Session = Depends(get_db)):
     return crud.create_asset_status_ref(db, payload)
 
 
-@app.get("/api/v1/asset-statuses", response_model=list[schemas.AssetStatusRead])
+@app.get("/api/v1/asset-statuses", response_model=list[schemas.AssetStatusRead], tags=["Reference Data"])
 def list_asset_statuses(db: Session = Depends(get_db)):
     return crud.list_asset_status_refs(db)
 
 
-@app.patch("/api/v1/asset-statuses/{asset_status_id}", response_model=schemas.AssetStatusRead)
+@app.patch("/api/v1/asset-statuses/{asset_status_id}", response_model=schemas.AssetStatusRead, tags=["Reference Data"])
 def update_asset_status_name(asset_status_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_asset_status_name(db, asset_status_id, payload.name)
 
 
-@app.post("/api/v1/asset-statuses/{asset_status_id}/move", response_model=schemas.AssetStatusRead)
+@app.post("/api/v1/asset-statuses/{asset_status_id}/move", response_model=schemas.AssetStatusRead, tags=["Reference Data"])
 def move_asset_status(asset_status_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
     return crud.move_reference_order(db, models.AssetStatusRef, asset_status_id, direction)
 
 
-@app.delete("/api/v1/asset-statuses/{asset_status_id}", status_code=204)
+@app.delete("/api/v1/asset-statuses/{asset_status_id}", status_code=204, tags=["Reference Data"])
 def delete_asset_status(asset_status_id: int, db: Session = Depends(get_db)):
     crud.delete_asset_status_if_unused(db, asset_status_id)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/asset-statuses/reorder", status_code=204)
+@app.post("/api/v1/asset-statuses/reorder", status_code=204, tags=["Reference Data"])
 def reorder_asset_statuses(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.AssetStatusRef, payload.ids)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/renewal-cycles", response_model=schemas.RenewalCycleRead)
+@app.post("/api/v1/renewal-cycles", response_model=schemas.RenewalCycleRead, tags=["Reference Data"])
 def create_renewal_cycle(payload: schemas.RenewalCycleCreate, db: Session = Depends(get_db)):
     return crud.create_renewal_cycle_ref(db, payload)
 
 
-@app.get("/api/v1/renewal-cycles", response_model=list[schemas.RenewalCycleRead])
+@app.get("/api/v1/renewal-cycles", response_model=list[schemas.RenewalCycleRead], tags=["Reference Data"])
 def list_renewal_cycles(db: Session = Depends(get_db)):
     return crud.list_renewal_cycle_refs(db)
 
 
-@app.patch("/api/v1/renewal-cycles/{renewal_cycle_id}", response_model=schemas.RenewalCycleRead)
+@app.patch("/api/v1/renewal-cycles/{renewal_cycle_id}", response_model=schemas.RenewalCycleRead, tags=["Reference Data"])
 def update_renewal_cycle_name(renewal_cycle_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_renewal_cycle_name(db, renewal_cycle_id, payload.name)
 
 
-@app.post("/api/v1/renewal-cycles/{renewal_cycle_id}/move", response_model=schemas.RenewalCycleRead)
+@app.post("/api/v1/renewal-cycles/{renewal_cycle_id}/move", response_model=schemas.RenewalCycleRead, tags=["Reference Data"])
 def move_renewal_cycle(renewal_cycle_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
     return crud.move_reference_order(db, models.RenewalCycleRef, renewal_cycle_id, direction)
 
 
-@app.delete("/api/v1/renewal-cycles/{renewal_cycle_id}", status_code=204)
+@app.delete("/api/v1/renewal-cycles/{renewal_cycle_id}", status_code=204, tags=["Reference Data"])
 def delete_renewal_cycle(renewal_cycle_id: int, db: Session = Depends(get_db)):
     crud.delete_renewal_cycle_if_unused(db, renewal_cycle_id)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/renewal-cycles/reorder", status_code=204)
+@app.post("/api/v1/renewal-cycles/reorder", status_code=204, tags=["Reference Data"])
 def reorder_renewal_cycles(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.RenewalCycleRef, payload.ids)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/license-statuses", response_model=schemas.LicenseStatusRead)
+@app.post("/api/v1/license-statuses", response_model=schemas.LicenseStatusRead, tags=["Reference Data"])
 def create_license_status(payload: schemas.LicenseStatusCreate, db: Session = Depends(get_db)):
     return crud.create_license_status_ref(db, payload)
 
 
-@app.get("/api/v1/license-statuses", response_model=list[schemas.LicenseStatusRead])
+@app.get("/api/v1/license-statuses", response_model=list[schemas.LicenseStatusRead], tags=["Reference Data"])
 def list_license_statuses(db: Session = Depends(get_db)):
     return crud.list_license_status_refs(db)
 
 
-@app.patch("/api/v1/license-statuses/{license_status_id}", response_model=schemas.LicenseStatusRead)
+@app.patch("/api/v1/license-statuses/{license_status_id}", response_model=schemas.LicenseStatusRead, tags=["Reference Data"])
 def update_license_status_name(license_status_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
     return crud.update_license_status_name(db, license_status_id, payload.name)
 
 
-@app.post("/api/v1/license-statuses/{license_status_id}/move", response_model=schemas.LicenseStatusRead)
+@app.post("/api/v1/license-statuses/{license_status_id}/move", response_model=schemas.LicenseStatusRead, tags=["Reference Data"])
 def move_license_status(license_status_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
     return crud.move_reference_order(db, models.LicenseStatusRef, license_status_id, direction)
 
 
-@app.delete("/api/v1/license-statuses/{license_status_id}", status_code=204)
+@app.delete("/api/v1/license-statuses/{license_status_id}", status_code=204, tags=["Reference Data"])
 def delete_license_status(license_status_id: int, db: Session = Depends(get_db)):
     crud.delete_license_status_if_unused(db, license_status_id)
     return Response(status_code=204)
 
 
-@app.post("/api/v1/license-statuses/reorder", status_code=204)
+@app.post("/api/v1/license-statuses/reorder", status_code=204, tags=["Reference Data"])
 def reorder_license_statuses(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.LicenseStatusRef, payload.ids)
     return Response(status_code=204)
@@ -525,7 +855,7 @@ def _seed_reference_rows(db: Session, model_cls, names: list[str]) -> int:
     return created
 
 
-@app.post("/api/v1/references/seed-from-sample", response_model=schemas.SampleReferenceSeedResult)
+@app.post("/api/v1/references/seed-from-sample", response_model=schemas.SampleReferenceSeedResult, tags=["Reference Data"])
 def seed_references_from_sample(db: Session = Depends(get_db)):
     created_categories = _seed_reference_rows(db, models.Category, SAMPLE_REFERENCE_DATA["categories"])
     created_vendors = _seed_reference_rows(db, models.Vendor, SAMPLE_REFERENCE_DATA["vendors"])
@@ -548,12 +878,12 @@ def seed_references_from_sample(db: Session = Depends(get_db)):
     )
 
 
-@app.post("/api/v1/assets", response_model=schemas.AssetRead)
+@app.post("/api/v1/assets", response_model=schemas.AssetRead, tags=["Assets"])
 def create_asset(payload: schemas.AssetCreate, db: Session = Depends(get_db)):
     return crud.create_asset(db, payload)
 
 
-@app.get("/api/v1/assets", response_model=list[schemas.AssetRead])
+@app.get("/api/v1/assets", response_model=list[schemas.AssetRead], tags=["Assets"])
 def list_assets(
     q: str | None = None,
     asset_type: str | None = None,
@@ -580,7 +910,7 @@ def list_assets(
     )
 
 
-@app.get("/api/v1/assets/excel-template")
+@app.get("/api/v1/assets/excel-template", tags=["Assets"])
 def download_asset_excel_template():
     workbook = Workbook()
     sheet = workbook.active
@@ -678,13 +1008,13 @@ def download_asset_excel_template():
     )
 
 
-@app.post("/api/v1/assets/import-excel", response_model=schemas.AssetExcelImportResult)
+@app.post("/api/v1/assets/import-excel", response_model=schemas.AssetExcelImportResult, tags=["Assets"])
 async def import_assets_excel(file: UploadFile = File(...), db: Session = Depends(get_db)):
     payload = await file.read()
     return crud.import_assets_from_excel(db, payload)
 
 
-@app.get("/api/v1/licenses/excel-template")
+@app.get("/api/v1/licenses/excel-template", tags=["Licenses"])
 def download_license_excel_template():
     workbook = Workbook()
     sheet = workbook.active
@@ -744,13 +1074,13 @@ def download_license_excel_template():
     )
 
 
-@app.post("/api/v1/licenses/import-excel", response_model=schemas.LicenseExcelImportResult)
+@app.post("/api/v1/licenses/import-excel", response_model=schemas.LicenseExcelImportResult, tags=["Licenses"])
 async def import_licenses_excel(file: UploadFile = File(...), db: Session = Depends(get_db)):
     payload = await file.read()
     return crud.import_licenses_from_excel(db, payload)
 
 
-@app.get("/api/v1/licenses/export-excel")
+@app.get("/api/v1/licenses/export-excel", tags=["Licenses"])
 def export_licenses_excel(
     q: str | None = None,
     status: str | None = None,
@@ -811,7 +1141,7 @@ def export_licenses_excel(
     )
 
 
-@app.get("/api/v1/assets/export-excel")
+@app.get("/api/v1/assets/export-excel", tags=["Assets"])
 def export_assets_excel(
     q: str | None = None,
     asset_type: str | None = None,
@@ -899,42 +1229,42 @@ def export_assets_excel(
     )
 
 
-@app.get("/api/v1/assets/{asset_id}", response_model=schemas.AssetRead)
+@app.get("/api/v1/assets/{asset_id}", response_model=schemas.AssetRead, tags=["Assets"])
 def get_asset(asset_id: int, db: Session = Depends(get_db)):
     return crud.get_asset_or_404(db, asset_id)
 
 
-@app.patch("/api/v1/assets/{asset_id}", response_model=schemas.AssetRead)
+@app.patch("/api/v1/assets/{asset_id}", response_model=schemas.AssetRead, tags=["Assets"])
 def update_asset(asset_id: int, payload: schemas.AssetUpdate, db: Session = Depends(get_db)):
     return crud.update_asset(db, asset_id, payload)
 
 
-@app.get("/api/v1/assets/{asset_id}/history", response_model=list[schemas.AssetHistoryRead])
+@app.get("/api/v1/assets/{asset_id}/history", response_model=list[schemas.AssetHistoryRead], tags=["Assets"])
 def get_asset_history(asset_id: int, db: Session = Depends(get_db)):
     return crud.list_asset_histories(db, asset_id)
 
 
-@app.patch("/api/v1/assets/{asset_id}/memo", response_model=schemas.AssetRead)
+@app.patch("/api/v1/assets/{asset_id}/memo", response_model=schemas.AssetRead, tags=["Assets"])
 def update_asset_memo(asset_id: int, payload: schemas.AssetMemoUpdate, db: Session = Depends(get_db)):
     return crud.update_asset_memo(db, asset_id, payload.notes)
 
 
-@app.post("/api/v1/assets/{asset_id}/assign", response_model=schemas.AssignmentRead)
+@app.post("/api/v1/assets/{asset_id}/assign", response_model=schemas.AssignmentRead, tags=["Assets"])
 def assign_asset(asset_id: int, payload: schemas.AssignmentCreate, db: Session = Depends(get_db)):
     return crud.assign_asset(db, asset_id, payload)
 
 
-@app.post("/api/v1/assets/{asset_id}/checkin", response_model=schemas.AssignmentRead)
+@app.post("/api/v1/assets/{asset_id}/checkin", response_model=schemas.AssignmentRead, tags=["Assets"])
 def checkin_asset(asset_id: int, db: Session = Depends(get_db)):
     return crud.checkin_asset(db, asset_id)
 
 
-@app.post("/api/v1/licenses", response_model=schemas.LicenseRead)
+@app.post("/api/v1/licenses", response_model=schemas.LicenseRead, tags=["Licenses"])
 def create_license(payload: schemas.LicenseCreate, db: Session = Depends(get_db)):
     return crud.create_license(db, payload)
 
 
-@app.get("/api/v1/licenses", response_model=list[schemas.LicenseRead])
+@app.get("/api/v1/licenses", response_model=list[schemas.LicenseRead], tags=["Licenses"])
 def list_licenses(
     q: str | None = None,
     status: str | None = None,
@@ -948,31 +1278,31 @@ def list_licenses(
     return crud.list_licenses(db, query_text=q, status=status, sort_by=sort_by, sort_order=sort_order)
 
 
-@app.get("/api/v1/licenses/{license_id}", response_model=schemas.LicenseRead)
+@app.get("/api/v1/licenses/{license_id}", response_model=schemas.LicenseRead, tags=["Licenses"])
 def get_license(license_id: int, db: Session = Depends(get_db)):
     return crud.get_license_or_404(db, license_id)
 
 
-@app.patch("/api/v1/licenses/{license_id}", response_model=schemas.LicenseRead)
+@app.patch("/api/v1/licenses/{license_id}", response_model=schemas.LicenseRead, tags=["Licenses"])
 def update_license(license_id: int, payload: schemas.LicenseUpdate, db: Session = Depends(get_db)):
     return crud.update_license(db, license_id, payload)
 
 
-@app.get("/api/v1/licenses/{license_id}/history", response_model=list[schemas.LicenseHistoryRead])
+@app.get("/api/v1/licenses/{license_id}/history", response_model=list[schemas.LicenseHistoryRead], tags=["Licenses"])
 def get_license_history(license_id: int, db: Session = Depends(get_db)):
     return crud.list_license_histories(db, license_id)
 
 
-@app.patch("/api/v1/licenses/{license_id}/memo", response_model=schemas.LicenseRead)
+@app.patch("/api/v1/licenses/{license_id}/memo", response_model=schemas.LicenseRead, tags=["Licenses"])
 def update_license_memo(license_id: int, payload: schemas.LicenseMemoUpdate, db: Session = Depends(get_db)):
     return crud.update_license_memo(db, license_id, payload.notes)
 
 
-@app.get("/api/v1/dashboard/summary", response_model=schemas.DashboardSummary)
+@app.get("/api/v1/dashboard/summary", response_model=schemas.DashboardSummary, tags=["Dashboard"])
 def get_dashboard_summary(db: Session = Depends(get_db)):
     return crud.dashboard_summary(db)
 
 
-@app.get("/api/v1/dashboard/monitor", response_model=schemas.DashboardMonitor)
+@app.get("/api/v1/dashboard/monitor", response_model=schemas.DashboardMonitor, tags=["Dashboard"])
 def get_dashboard_monitor(db: Session = Depends(get_db)):
     return crud.dashboard_monitor(db)

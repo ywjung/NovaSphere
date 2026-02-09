@@ -43,6 +43,10 @@ async function api(path, options = {}) {
   const isFormData = options.body instanceof FormData;
   const headers = isFormData ? { ...(options.headers || {}) } : { 'content-type': 'application/json', ...(options.headers || {}) };
   const response = await fetch(path, { headers, ...options });
+  if (response.status === 401) {
+    window.location.href = '/login';
+    throw new Error('로그인이 필요합니다.');
+  }
   if (!response.ok) {
     let detail = response.statusText;
     try {
@@ -92,9 +96,502 @@ function setActiveMenu() {
   });
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function formatSessionRemaining(seconds) {
+  const safe = Math.max(0, Number(seconds || 0));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) return `${hours}시간 ${minutes}분 ${secs}초`;
+  return `${minutes}분 ${secs}초`;
+}
+
+const authUiState = {
+  me: null,
+  remainingSeconds: 0,
+  maxSessionSeconds: 0,
+  timerId: null,
+  lastActivityAt: Date.now(),
+  lastTouchAt: 0,
+  touchInFlight: false,
+  activityBound: false,
+};
+
+function stopSessionTimer() {
+  if (authUiState.timerId) {
+    clearInterval(authUiState.timerId);
+    authUiState.timerId = null;
+  }
+}
+
+function startSessionTimer() {
+  const el = document.getElementById('authSessionExpiry');
+  stopSessionTimer();
+  if (!el) return;
+  const tick = () => {
+    const idleForMs = Date.now() - authUiState.lastActivityAt;
+    const isIdle = idleForMs >= 1000;
+    if (isIdle) authUiState.remainingSeconds = Math.max(0, authUiState.remainingSeconds - 1);
+    el.textContent = `세션 만료: 약 ${formatSessionRemaining(authUiState.remainingSeconds)}`;
+    const modalRemain = document.getElementById('myInfoSessionRemain');
+    if (modalRemain) modalRemain.textContent = formatSessionRemaining(authUiState.remainingSeconds);
+    if (authUiState.remainingSeconds <= 0) {
+      stopSessionTimer();
+      window.location.href = '/login';
+    }
+  };
+  el.textContent = `세션 만료: 약 ${formatSessionRemaining(authUiState.remainingSeconds)}`;
+  authUiState.timerId = setInterval(tick, 1000);
+}
+
+async function touchSession() {
+  if (authUiState.touchInFlight) return;
+  authUiState.touchInFlight = true;
+  try {
+    const me = await api('/api/v1/auth/touch', { method: 'POST' });
+    authUiState.me = me;
+    authUiState.remainingSeconds = Math.max(0, Number(me.session_expires_in_seconds || 0));
+    authUiState.maxSessionSeconds = Math.max(1, Number(me.session_ttl_seconds || me.session_expires_in_seconds || authUiState.maxSessionSeconds || 1));
+    authUiState.lastTouchAt = Date.now();
+  } catch (e) {
+    // api() handles unauthorized redirect.
+  } finally {
+    authUiState.touchInFlight = false;
+  }
+}
+
+function bindActivityTouch() {
+  if (authUiState.activityBound) return;
+  authUiState.activityBound = true;
+  const handler = () => {
+    authUiState.lastActivityAt = Date.now();
+    if (authUiState.maxSessionSeconds > 0) {
+      authUiState.remainingSeconds = authUiState.maxSessionSeconds;
+    }
+    if (Date.now() - authUiState.lastTouchAt > 15000) {
+      touchSession();
+    }
+  };
+  ['click', 'keydown', 'mousedown', 'touchstart', 'scroll', 'mousemove'].forEach((eventName) => {
+    window.addEventListener(eventName, handler, { passive: true });
+  });
+}
+
+function ensureMyInfoModal() {
+  let modal = document.getElementById('myInfoModal');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'myInfoModal';
+  modal.className = 'modal hidden';
+  modal.innerHTML = `
+    <div class="modal-backdrop" data-close-myinfo="1"></div>
+    <div class="modal-dialog user-modal">
+      <h3>내 정보</h3>
+      <div class="user-info-grid">
+        <div><span>아이디</span><strong id="myInfoUsername">-</strong></div>
+        <div><span>표시명</span><strong id="myInfoDisplayName">-</strong></div>
+        <div><span>권한</span><strong id="myInfoRole">-</strong></div>
+        <div><span>세션 남은시간</span><strong id="myInfoSessionRemain">-</strong></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="openPasswordModalBtn">비밀번호 변경</button>
+        <button class="ghost" type="button" id="myInfoCloseBtn">닫기</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.addEventListener('click', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement && target.dataset.closeMyinfo === '1') modal.classList.add('hidden');
+  });
+  modal.querySelector('#myInfoCloseBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
+  modal.querySelector('#openPasswordModalBtn')?.addEventListener('click', () => {
+    modal.classList.add('hidden');
+    openPasswordModal();
+  });
+  return modal;
+}
+
+function ensurePasswordModal() {
+  let modal = document.getElementById('passwordChangeModal');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'passwordChangeModal';
+  modal.className = 'modal hidden';
+  modal.innerHTML = `
+    <div class="modal-backdrop" data-close-password="1"></div>
+    <div class="modal-dialog user-modal">
+      <h3>비밀번호 변경</h3>
+      <form id="myPasswordForm" class="my-password-form">
+        <div class="field-with-label">
+          <label class="field-label">현재 비밀번호</label>
+          <input type="password" name="current_password" required />
+        </div>
+        <div class="field-with-label">
+          <label class="field-label">새 비밀번호</label>
+          <input type="password" name="new_password" minlength="8" required />
+        </div>
+        <div class="field-with-label">
+          <label class="field-label">새 비밀번호 확인</label>
+          <input type="password" name="confirm_password" minlength="8" required />
+        </div>
+      </form>
+      <div class="modal-actions">
+        <button type="submit" form="myPasswordForm">변경 저장</button>
+        <button class="ghost" type="button" id="passwordModalCloseBtn">닫기</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.addEventListener('click', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement && target.dataset.closePassword === '1') modal.classList.add('hidden');
+  });
+  modal.querySelector('#passwordModalCloseBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
+  const pwForm = modal.querySelector('#myPasswordForm');
+  pwForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const fd = new FormData(pwForm);
+    const currentPassword = String(fd.get('current_password') || '');
+    const newPassword = String(fd.get('new_password') || '');
+    const confirmPassword = String(fd.get('confirm_password') || '');
+    if (newPassword.length < 8) return showToast('새 비밀번호는 8자 이상이어야 합니다.', true);
+    if (newPassword !== confirmPassword) return showToast('새 비밀번호 확인이 일치하지 않습니다.', true);
+    try {
+      await api('/api/v1/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      pwForm.reset();
+      modal.classList.add('hidden');
+      showToast('비밀번호가 변경되었습니다');
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+  return modal;
+}
+
+function openPasswordModal() {
+  const modal = ensurePasswordModal();
+  modal.classList.remove('hidden');
+}
+
+function openMyInfoModal() {
+  const modal = ensureMyInfoModal();
+  if (!authUiState.me) return;
+  const roleLabel = authUiState.me.role === 'admin' ? '관리자' : authUiState.me.role;
+  const usernameEl = modal.querySelector('#myInfoUsername');
+  const displayNameEl = modal.querySelector('#myInfoDisplayName');
+  const roleEl = modal.querySelector('#myInfoRole');
+  const sessionEl = modal.querySelector('#myInfoSessionRemain');
+  if (usernameEl) usernameEl.textContent = authUiState.me.username || '-';
+  if (displayNameEl) displayNameEl.textContent = authUiState.me.display_name || '-';
+  if (roleEl) roleEl.textContent = roleLabel;
+  if (sessionEl) sessionEl.textContent = formatSessionRemaining(authUiState.remainingSeconds);
+  modal.classList.remove('hidden');
+}
+
+function ensureAdminModal() {
+  let modal = document.getElementById('adminUserModal');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'adminUserModal';
+  modal.className = 'modal hidden';
+  modal.innerHTML = `
+    <div class="modal-backdrop" data-close-admin="1"></div>
+    <div class="modal-dialog report-modal admin-modal">
+      <h3>사용자 관리</h3>
+      <div class="card admin-create-card">
+        <form id="adminUserCreateForm" class="grid-form">
+          <div class="field-with-label">
+            <label class="field-label">아이디</label>
+            <input name="username" required />
+          </div>
+          <div class="field-with-label">
+            <label class="field-label">비밀번호</label>
+            <input name="password" type="password" minlength="8" required />
+          </div>
+          <div class="field-with-label">
+            <label class="field-label">표시명</label>
+            <input name="display_name" />
+          </div>
+          <div class="field-with-label">
+            <label class="field-label">권한</label>
+            <select name="role">
+              <option value="user">사용자</option>
+              <option value="admin">관리자</option>
+            </select>
+          </div>
+          <button type="submit">사용자 추가</button>
+        </form>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>아이디</th>
+              <th>표시명</th>
+              <th>권한</th>
+              <th>상태</th>
+              <th>관리</th>
+            </tr>
+          </thead>
+          <tbody id="adminUserTableBody"></tbody>
+        </table>
+      </div>
+      <div class="modal-actions">
+        <button class="ghost" type="button" id="adminUserCloseBtn">닫기</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.addEventListener('click', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement && target.dataset.closeAdmin === '1') modal.classList.add('hidden');
+  });
+  modal.querySelector('#adminUserCloseBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
+  return modal;
+}
+
+const adminPasswordState = {
+  userId: null,
+  username: '',
+};
+
+function ensureAdminPasswordModal() {
+  let modal = document.getElementById('adminUserPasswordModal');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'adminUserPasswordModal';
+  modal.className = 'modal hidden';
+  modal.innerHTML = `
+    <div class="modal-backdrop" data-close-admin-password="1"></div>
+    <div class="modal-dialog user-modal">
+      <h3>사용자 비밀번호 변경</h3>
+      <p class="page-sub" id="adminPasswordTargetUser">대상 사용자: -</p>
+      <form id="adminUserPasswordForm" class="my-password-form">
+        <div class="field-with-label">
+          <label class="field-label">새 비밀번호</label>
+          <input type="password" name="new_password" minlength="8" required />
+        </div>
+        <div class="field-with-label">
+          <label class="field-label">새 비밀번호 확인</label>
+          <input type="password" name="confirm_password" minlength="8" required />
+        </div>
+      </form>
+      <div class="modal-actions">
+        <button type="submit" form="adminUserPasswordForm">변경 저장</button>
+        <button class="ghost" type="button" id="adminUserPasswordCloseBtn">닫기</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  const close = () => {
+    adminPasswordState.userId = null;
+    adminPasswordState.username = '';
+    modal.classList.add('hidden');
+    modal.querySelector('#adminUserPasswordForm')?.reset();
+  };
+  modal.addEventListener('click', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement && target.dataset.closeAdminPassword === '1') close();
+  });
+  modal.querySelector('#adminUserPasswordCloseBtn')?.addEventListener('click', close);
+  modal.querySelector('#adminUserPasswordForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!adminPasswordState.userId) return;
+    const fd = new FormData(event.currentTarget);
+    const next = String(fd.get('new_password') || '');
+    const confirm = String(fd.get('confirm_password') || '');
+    if (next.length < 8) return showToast('비밀번호는 8자 이상이어야 합니다.', true);
+    if (next !== confirm) return showToast('비밀번호 확인이 일치하지 않습니다.', true);
+    try {
+      await api(`/api/v1/admin/users/${adminPasswordState.userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ password: next }),
+      });
+      showToast('비밀번호가 변경되었습니다');
+      close();
+      await refreshAdminUsers();
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+  return modal;
+}
+
+function openAdminPasswordModal(userId, username) {
+  const modal = ensureAdminPasswordModal();
+  adminPasswordState.userId = Number(userId);
+  adminPasswordState.username = username || '';
+  const targetEl = modal.querySelector('#adminPasswordTargetUser');
+  if (targetEl) targetEl.textContent = `대상 사용자: ${username || '-'}`;
+  modal.classList.remove('hidden');
+}
+
+function renderAdminUsers(users) {
+  const body = document.getElementById('adminUserTableBody');
+  if (!body) return;
+  body.innerHTML = users
+    .map((u) => {
+      const roleLabel = u.role === 'admin' ? '관리자' : '사용자';
+      return `
+        <tr>
+          <td>${u.id}</td>
+          <td>${escapeHtml(u.username)}</td>
+          <td>${escapeHtml(u.display_name || '-')}</td>
+          <td>${roleLabel}</td>
+          <td>${u.is_active ? '활성' : '비활성'}</td>
+          <td>
+            <div class="ref-actions">
+              <button class="ghost" data-user-action="toggle-active" data-id="${u.id}" data-next="${u.is_active ? '0' : '1'}">${u.is_active ? '비활성화' : '활성화'}</button>
+              <button class="ghost" data-user-action="toggle-role" data-id="${u.id}" data-next-role="${u.role === 'admin' ? 'user' : 'admin'}">${u.role === 'admin' ? '사용자권한' : '관리자권한'}</button>
+              <button class="ghost" data-user-action="reset-password" data-id="${u.id}" data-username="${escapeHtml(u.username)}">비밀번호변경</button>
+              <button class="danger" data-user-action="delete" data-id="${u.id}">삭제</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+}
+
+async function refreshAdminUsers() {
+  const users = await api('/api/v1/admin/users');
+  renderAdminUsers(users);
+}
+
+function bindAdminModalEvents() {
+  const modal = ensureAdminModal();
+  const form = modal.querySelector('#adminUserCreateForm');
+  const tbody = modal.querySelector('#adminUserTableBody');
+  form?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const fd = new FormData(form);
+      const payload = {
+        username: String(fd.get('username') || '').trim(),
+        password: String(fd.get('password') || ''),
+        display_name: toNullable(String(fd.get('display_name') || '').trim()),
+        role: String(fd.get('role') || 'user'),
+        is_active: true,
+      };
+      await api('/api/v1/admin/users', { method: 'POST', body: JSON.stringify(payload) });
+      form.reset();
+      showToast('사용자가 추가되었습니다');
+      await refreshAdminUsers();
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+  tbody?.addEventListener('click', async (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement)) return;
+    const userId = target.dataset.id;
+    const action = target.dataset.userAction;
+    if (!userId || !action) return;
+    try {
+      if (action === 'toggle-active') {
+        await api(`/api/v1/admin/users/${userId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: target.dataset.next === '1' }),
+        });
+      } else if (action === 'toggle-role') {
+        await api(`/api/v1/admin/users/${userId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ role: target.dataset.nextRole }),
+        });
+      } else if (action === 'reset-password') {
+        openAdminPasswordModal(userId, target.dataset.username || '');
+        return;
+      } else if (action === 'delete') {
+        if (!window.confirm('해당 사용자를 삭제할까요?')) return;
+        await api(`/api/v1/admin/users/${userId}`, { method: 'DELETE' });
+      }
+      showToast('저장되었습니다');
+      await refreshAdminUsers();
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+}
+
+async function openAdminModal() {
+  const modal = ensureAdminModal();
+  if (!modal.dataset.bound) {
+    bindAdminModalEvents();
+    modal.dataset.bound = '1';
+  }
+  try {
+    await refreshAdminUsers();
+    modal.classList.remove('hidden');
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
+async function mountAuthSection() {
+  const main = document.querySelector('.main');
+  if (!main) return;
+  const page = document.body.dataset.page;
+  if (!page) return;
+  try {
+    const me = await api('/api/v1/auth/me');
+    authUiState.me = me;
+    authUiState.remainingSeconds = Math.max(0, Number(me.session_expires_in_seconds || 0));
+    authUiState.maxSessionSeconds = Math.max(1, Number(me.session_ttl_seconds || me.session_expires_in_seconds || 1));
+    authUiState.lastActivityAt = Date.now();
+    authUiState.lastTouchAt = Date.now();
+    const section = document.createElement('section');
+    section.className = 'auth-strip card';
+    const roleLabel = me.role === 'admin' ? '관리자' : me.role;
+    const adminActionHtml =
+      me.role === 'admin'
+        ? '<button class="ghost auth-action" type="button" id="openAdminBtn">관리자 기능</button>'
+        : '';
+    section.innerHTML = `
+      <div class="auth-profile">
+        <span class="auth-avatar">${String(me.username || 'U').slice(0, 1).toUpperCase()}</span>
+        <div>
+          <div class="auth-name">${escapeHtml(me.display_name || me.username || '-')}</div>
+          <div class="auth-sub">로그인 사용자 정보</div>
+        </div>
+      </div>
+      <div class="auth-meta">
+        <span class="auth-badge">권한: ${roleLabel}</span>
+        <span class="auth-badge" id="authSessionExpiry"></span>
+        <button class="ghost auth-action" type="button" id="openMyInfoBtn">내 정보</button>
+        ${adminActionHtml}
+        <a class="button-link auth-action" href="/logout">로그아웃</a>
+      </div>
+    `;
+    main.prepend(section);
+    bindActivityTouch();
+    startSessionTimer();
+    section.querySelector('#openMyInfoBtn')?.addEventListener('click', openMyInfoModal);
+    section.querySelector('#openAdminBtn')?.addEventListener('click', () => {
+      if (authUiState.me?.role !== 'admin') return;
+      openAdminModal();
+    });
+  } catch (e) {
+    // api() handles unauthorized redirect to /login.
+  }
+}
+
 function optionMarkup(items) {
   return items.map((item) => `<option value="${item.id}">${item.name}</option>`).join('');
 }
+
 
 async function loadReferenceOptions({ categorySelect, vendorSelect, locationSelect, stockTypeSelect, assetTypeSelect, assetStatusSelect, renewalCycleSelect, licenseStatusSelect }) {
   const [categories, vendors, locations, stockTypes, assetTypes, assetStatuses, renewalCycles, licenseStatuses] = await Promise.all([
@@ -1593,8 +2090,9 @@ function initLicenseListPage() {
   refresh();
 }
 
-function bootstrap() {
+async function bootstrap() {
   setActiveMenu();
+  await mountAuthSection();
   const page = document.body.dataset.page;
   if (page === 'dashboard') initDashboard();
   if (page === 'reference') initReferencePage();

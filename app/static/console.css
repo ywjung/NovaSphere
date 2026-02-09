@@ -118,6 +118,384 @@ a {
   align-content: start;
 }
 
+.auth-strip {
+  position: sticky;
+  top: 16px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 15px 16px;
+  border: 1px solid #bcd1e9;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(64, 168, 255, 0.24) 0%, transparent 36%),
+    radial-gradient(circle at 100% 100%, rgba(56, 210, 176, 0.2) 0%, transparent 34%),
+    rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 12px 28px rgba(25, 53, 84, 0.12);
+}
+
+.auth-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.auth-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Space Grotesk', 'Pretendard', sans-serif;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(140deg, #198df3 0%, #4fd8ff 55%, #67ecd5 100%);
+  box-shadow: 0 8px 18px rgba(27, 150, 244, 0.34);
+}
+
+.auth-name {
+  font-family: 'Space Grotesk', 'Pretendard', sans-serif;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.auth-sub {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.auth-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.auth-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #c2d4e8;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff 0%, #f6faff 100%);
+  color: #284a6b;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 5px 10px;
+}
+
+#authSessionExpiry {
+  min-width: 170px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.auth-action {
+  width: auto;
+  min-width: 96px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-weight: 700;
+}
+
+.auth-strip .button-link.auth-action {
+  border-color: #9cc7ee;
+  color: #124a79;
+  background: linear-gradient(180deg, #f3f9ff 0%, #eaf4ff 100%);
+}
+
+.user-modal {
+  width: min(620px, calc(100vw - 24px));
+  border-radius: 16px;
+  border-color: #c4d6eb;
+  box-shadow: 0 24px 42px rgba(15, 33, 56, 0.22);
+}
+
+#myInfoModal .modal-dialog.user-modal {
+  width: min(680px, calc(100vw - 24px));
+  padding: 14px;
+  border-radius: 20px;
+  border: 1px solid #b9cee6;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(70, 170, 255, 0.14) 0%, transparent 34%),
+    radial-gradient(circle at 100% 100%, rgba(61, 203, 183, 0.12) 0%, transparent 30%),
+    linear-gradient(180deg, #ffffff 0%, #f5faff 100%);
+}
+
+#myInfoModal .modal-dialog.user-modal h3 {
+  margin: 0 0 14px;
+  font-family: 'Space Grotesk', 'Pretendard', sans-serif;
+  font-size: 1.12rem;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+
+#myInfoModal .user-info-grid {
+  margin-bottom: 12px;
+}
+
+#myInfoModal .user-info-grid > div {
+  min-height: 96px;
+  border-radius: 14px;
+  border: 2px solid #b7cae1;
+  background: linear-gradient(180deg, #f9fcff 0%, #f1f7ff 100%);
+  padding: 12px 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+#myInfoModal .user-info-grid span {
+  font-size: 0.86rem;
+  color: #556b85;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+#myInfoModal .user-info-grid strong {
+  margin-top: 4px;
+  font-size: 1.05rem;
+  color: #1a3e69;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+#myInfoModal .modal-actions {
+  margin-top: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+#myInfoModal .modal-actions button {
+  min-height: 48px;
+  border-radius: 12px;
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+#myInfoModal #openPasswordModalBtn {
+  background: linear-gradient(135deg, #258eec 0%, #1e6ec6 100%);
+}
+
+#myInfoModal #myInfoCloseBtn {
+  background: linear-gradient(180deg, #f7fbff 0%, #edf4ff 100%);
+  border: 2px solid #b5cae3;
+  color: #1f3f63;
+}
+
+.user-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.user-info-grid > div {
+  border: 1px solid #d0deed;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fbfdff 0%, #f4f9ff 100%);
+  padding: 12px 13px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.user-info-grid span {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.user-info-grid strong {
+  font-size: 0.96rem;
+  color: #173a62;
+  line-height: 1.45;
+  letter-spacing: 0.005em;
+}
+
+.my-password-form {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+
+.my-password-form button {
+  grid-column: span 3;
+}
+
+#passwordChangeModal .modal-dialog {
+  width: min(620px, calc(100vw - 24px));
+  border-radius: 16px;
+  border: 1px solid #c4d6eb;
+  box-shadow: 0 24px 42px rgba(15, 33, 56, 0.22);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(64, 168, 255, 0.12) 0%, transparent 34%),
+    linear-gradient(180deg, #ffffff 0%, #f7fbff 100%);
+}
+
+#passwordChangeModal h3 {
+  font-family: 'Space Grotesk', 'Pretendard', sans-serif;
+  font-size: 1.06rem;
+  margin-bottom: 12px;
+}
+
+#passwordChangeModal .my-password-form {
+  margin-top: 0;
+  border: 1px solid #d0deed;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fbfdff 0%, #f2f8ff 100%);
+  padding: 11px;
+}
+
+#passwordChangeModal .field-label {
+  font-weight: 700;
+  color: #4f6883;
+}
+
+#passwordChangeModal input {
+  border: 1px solid #c5d7ea;
+  background: #ffffff;
+}
+
+#passwordChangeModal input:focus {
+  border-color: #79b8f7;
+  box-shadow: 0 0 0 3px rgba(30, 141, 242, 0.18);
+}
+
+#passwordChangeModal .modal-actions {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+#passwordChangeModal .modal-actions button {
+  min-height: 48px;
+  border-radius: 12px;
+  font-size: 0.96rem;
+  font-weight: 700;
+}
+
+#adminUserPasswordModal .modal-dialog.user-modal {
+  width: min(620px, calc(100vw - 24px));
+}
+
+#adminUserPasswordModal .my-password-form {
+  margin-top: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#adminUserPasswordModal .my-password-form .field-with-label {
+  grid-column: span 2;
+}
+
+#adminUserPasswordModal .modal-actions {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.admin-modal {
+  width: min(1240px, calc(100vw - 26px));
+}
+
+.admin-create-card {
+  margin-bottom: 12px;
+  border: 1px solid #c8daee;
+  background: linear-gradient(170deg, #f8fbff 0%, #f1f7ff 100%);
+}
+
+#adminUserModal {
+  display: grid;
+  place-items: center;
+  padding: 10px;
+}
+
+#adminUserModal .modal-dialog {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: none;
+  margin: 0;
+  width: min(1240px, calc(100vw - 26px));
+  max-height: calc(100vh - 20px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#adminUserModal .admin-create-card .grid-form {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: end;
+}
+
+#adminUserModal .admin-create-card .grid-form > button {
+  grid-column: span 4;
+}
+
+#adminUserModal .table-wrap {
+  border: 1px solid #c8d8eb;
+  background: #fbfdff;
+  border-radius: 12px;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+#adminUserModal table {
+  min-width: 980px;
+}
+
+#adminUserModal thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: linear-gradient(180deg, #eef5ff 0%, #e7f0fd 100%);
+  color: #244665;
+  font-weight: 700;
+}
+
+#adminUserModal td {
+  vertical-align: middle;
+}
+
+#adminUserModal td:last-child {
+  white-space: normal;
+}
+
+#adminUserModal .ref-actions {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+#adminUserModal .ref-actions button {
+  min-width: 84px;
+  padding: 6px 9px;
+  font-size: 0.8rem;
+}
+
+#adminUserModal .modal-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0;
+}
+
+#adminUserModal .modal-actions button {
+  width: auto;
+  min-width: 180px;
+}
+
 .page-header {
   display: flex;
   align-items: center;
@@ -818,14 +1196,15 @@ td code {
 
 .toast {
   position: fixed;
-  right: 14px;
-  bottom: 14px;
+  right: 16px;
+  top: 16px;
   background: #122b46;
   color: #fff;
   padding: 10px 12px;
   border-radius: 10px;
   max-width: 380px;
   box-shadow: var(--shadow-md);
+  z-index: 3000;
 }
 
 .hidden {
@@ -1020,6 +1399,79 @@ td code {
 
   .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .auth-strip {
+    flex-direction: column;
+    align-items: flex-start;
+    top: 16px;
+  }
+
+  .auth-meta {
+    justify-content: flex-start;
+  }
+
+  .user-info-grid {
+    grid-template-columns: 1fr;
+  }
+
+  #myInfoModal .modal-dialog.user-modal {
+    width: calc(100vw - 12px);
+    padding: 10px;
+  }
+
+  #myInfoModal .modal-dialog.user-modal h3 {
+    font-size: 1.02rem;
+  }
+
+  #myInfoModal .user-info-grid > div {
+    min-height: 84px;
+    padding: 10px 12px;
+    border-radius: 12px;
+  }
+
+  #myInfoModal .user-info-grid span {
+    font-size: 0.82rem;
+  }
+
+  #myInfoModal .user-info-grid strong {
+    margin-top: 6px;
+    font-size: 0.98rem;
+  }
+
+  #myInfoModal .modal-actions {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  #myInfoModal .modal-actions button {
+    min-height: 44px;
+    font-size: 0.92rem;
+    border-radius: 10px;
+  }
+
+  .admin-modal {
+    width: calc(100vw - 12px);
+  }
+
+  #adminUserModal .admin-create-card .grid-form {
+    grid-template-columns: 1fr;
+  }
+
+  #adminUserModal .admin-create-card .grid-form > button {
+    grid-column: span 1;
+  }
+
+  #adminUserModal table {
+    min-width: 760px;
+  }
+
+  .my-password-form {
+    grid-template-columns: 1fr;
+  }
+
+  .my-password-form button {
+    grid-column: span 1;
   }
 
   .tab-menu {

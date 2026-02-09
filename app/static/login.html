@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>로그인 | NovaSphere Asset Suite</title>
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Pretendard:wght@400;500;600;700&display=swap');
+      :root {
+        --bg: #0c1526;
+        --panel: rgba(18, 32, 54, 0.82);
+        --line: rgba(168, 194, 232, 0.26);
+        --text: #eef4ff;
+        --muted: #b6c7e2;
+        --brand: #35c1ff;
+        --brand-2: #1f8ef1;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: 'Pretendard', 'Noto Sans KR', sans-serif;
+        color: var(--text);
+        background:
+          radial-gradient(circle at 15% -10%, #244179 0%, transparent 44%),
+          radial-gradient(circle at 100% 0%, #1f5e6e 0%, transparent 38%),
+          linear-gradient(155deg, #0b1220 0%, var(--bg) 100%);
+        display: grid;
+        place-items: center;
+        padding: 20px;
+      }
+      .panel {
+        width: min(420px, 100%);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: var(--panel);
+        backdrop-filter: blur(6px);
+        padding: 24px;
+        box-shadow: 0 24px 48px rgba(1, 10, 24, 0.38);
+      }
+      .brand { font-family: 'Space Grotesk', sans-serif; font-size: 1.24rem; font-weight: 700; margin: 0 0 4px; }
+      .sub { margin: 0 0 18px; color: var(--muted); font-size: 0.92rem; }
+      .error {
+        display: none;
+        margin: 0 0 14px;
+        border: 1px solid rgba(255, 136, 136, 0.55);
+        background: rgba(144, 31, 42, 0.35);
+        color: #ffdbe1;
+        border-radius: 10px;
+        padding: 10px;
+        font-size: 0.88rem;
+      }
+      .error.show { display: block; }
+      form { display: grid; gap: 10px; }
+      label { color: var(--muted); font-size: 0.83rem; font-weight: 600; }
+      input {
+        width: 100%;
+        border-radius: 10px;
+        border: 1px solid #41567a;
+        background: #0f1d33;
+        color: var(--text);
+        padding: 10px 12px;
+        font: inherit;
+      }
+      input:focus {
+        outline: none;
+        border-color: #73beff;
+        box-shadow: 0 0 0 3px rgba(53, 193, 255, 0.2);
+      }
+      button {
+        margin-top: 4px;
+        border: 0;
+        border-radius: 10px;
+        padding: 11px 12px;
+        font: inherit;
+        font-weight: 700;
+        cursor: pointer;
+        color: #03203b;
+        background: linear-gradient(130deg, var(--brand), var(--brand-2));
+      }
+      .hint { margin: 12px 0 0; color: var(--muted); font-size: 0.8rem; }
+    </style>
+  </head>
+  <body>
+    <section class="panel">
+      <h1 class="brand">NovaSphere Asset Suite</h1>
+      <p class="sub">관리콘솔 접속을 위해 로그인해 주세요.</p>
+      <p id="loginError" class="error">아이디 또는 비밀번호가 올바르지 않습니다.</p>
+      <form method="post" action="/login">
+        <div>
+          <label for="username">아이디</label>
+          <input id="username" name="username" type="text" autocomplete="username" required />
+        </div>
+        <div>
+          <label for="password">비밀번호</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required />
+        </div>
+        <button type="submit">로그인</button>
+      </form>
+    </section>
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('error') === '1') {
+        document.getElementById('loginError')?.classList.add('show');
+      }
+    </script>
+  </body>
+</html>

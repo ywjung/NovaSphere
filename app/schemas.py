@@ -317,3 +317,43 @@ class SampleReferenceSeedResult(BaseModel):
     created_asset_statuses: int
     created_license_statuses: int
     created_renewal_cycles: int
+
+
+class AuthMeRead(BaseModel):
+    username: str
+    display_name: str | None = None
+    role: str
+    session_expires_in_seconds: int
+    session_ttl_seconds: int
+
+
+class UserCreate(BaseModel):
+    username: str
+    password: str = Field(min_length=8)
+    display_name: str | None = None
+    role: Literal["admin", "user"] = "user"
+    is_active: bool = True
+
+
+class UserUpdate(BaseModel):
+    display_name: str | None = None
+    role: Literal["admin", "user"] | None = None
+    is_active: bool | None = None
+    password: str | None = Field(default=None, min_length=8)
+
+
+class UserRead(BaseModel):
+    id: int
+    username: str
+    display_name: str | None = None
+    role: str
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class AuthPasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8)
