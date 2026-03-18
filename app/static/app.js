@@ -54,11 +54,32 @@ function showToast(message, isError = false) {
   setTimeout(() => toastEl.classList.add('hidden'), 2800);
 }
 
+function getCookie(name) {
+  const prefix = `${name}=`;
+  const parts = document.cookie ? document.cookie.split(';') : [];
+  for (const part of parts) {
+    const item = part.trim();
+    if (item.startsWith(prefix)) return decodeURIComponent(item.slice(prefix.length));
+  }
+  return '';
+}
+
+function isWriteMethod(method) {
+  return method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE';
+}
+
 async function api(path, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
   const isFormData = options.body instanceof FormData;
   const headers = isFormData
     ? { ...(options.headers || {}) }
     : { 'content-type': 'application/json', ...(options.headers || {}) };
+  if (isWriteMethod(method)) {
+    const csrfToken = getCookie('itam_csrf');
+    if (csrfToken && !headers['X-CSRF-Token'] && !headers['x-csrf-token']) {
+      headers['X-CSRF-Token'] = csrfToken;
+    }
+  }
   const response = await fetch(path, {
     headers,
     ...options,

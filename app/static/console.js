@@ -1,134 +1,30 @@
-const toastEl = document.getElementById('toast');
-
-const statusLabelMap = {
-  재고: '재고',
-  할당됨: '할당됨',
-  유지보수: '유지보수',
-  퇴역: '퇴역',
-  폐기: '폐기',
-  in_stock: '재고',
-  assigned: '할당됨',
-  maintenance: '유지보수',
-  retired: '퇴역',
-  disposed: '폐기',
-};
-
-const assetTypeLabelMap = {
-  하드웨어: '하드웨어',
-  소프트웨어: '소프트웨어',
-  서브스크립션: '서브스크립션',
-  기타: '기타',
-  hardware: '하드웨어',
-  software: '소프트웨어',
-  subscription: '서브스크립션',
-  other: '기타',
-};
-
-const licenseStatusLabelMap = {
-  사용중: '사용중',
-  만료: '만료',
-  active: '사용중',
-  expired: '만료',
-};
-
-const licenseToneLabelMap = {
-  default: '기본',
-  info: '정보',
-  success: '정상',
-  warning: '주의',
-  danger: '위험',
-};
-
-const licenseToneClassMap = {
-  default: 'status-default',
-  info: 'status-assigned',
-  success: 'status-in-stock',
-  warning: 'status-maintenance',
-  danger: 'status-disposed',
-};
-
-function showToast(message, isError = false) {
-  if (!toastEl) return;
-  toastEl.textContent = message;
-  toastEl.classList.remove('hidden');
-  toastEl.style.background = isError ? '#7d1f1f' : '#122b46';
-  setTimeout(() => toastEl.classList.add('hidden'), 2800);
+if (!window.ITAMCommon) {
+  throw new Error('console.common.js is required before console.js');
 }
 
-async function api(path, options = {}) {
-  const isFormData = options.body instanceof FormData;
-  const headers = isFormData ? { ...(options.headers || {}) } : { 'content-type': 'application/json', ...(options.headers || {}) };
-  const response = await fetch(path, { headers, ...options });
-  if (response.status === 401) {
-    window.location.href = '/login';
-    throw new Error('로그인이 필요합니다.');
-  }
-  if (!response.ok) {
-    let detail = response.statusText;
-    try {
-      const body = await response.json();
-      detail = body.detail || JSON.stringify(body);
-    } catch (_) {}
-    throw new Error(detail);
-  }
-  if (response.status === 204) return null;
-  return response.json();
-}
-
-function toNullable(value) {
-  return value === '' ? null : value;
-}
-
-function toNullableNumber(value) {
-  if (value === '' || value === null) return null;
-  return Number(value);
-}
-
-function formatNumberKR(value) {
-  if (value === null || value === undefined || value === '') return '-';
-  const num = Number(value);
-  if (Number.isNaN(num)) return String(value);
-  return num.toLocaleString('ko-KR');
-}
-
-function formatDateKR(value) {
-  if (!value) return '-';
-  const dt = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(dt.getTime())) return String(value);
-  return dt.toLocaleDateString('ko-KR');
-}
-
-function formatDateTimeKR(value) {
-  if (!value) return '-';
-  const dt = new Date(value);
-  if (Number.isNaN(dt.getTime())) return String(value);
-  return dt.toLocaleString('ko-KR', { hour12: false });
-}
-
-function setActiveMenu() {
-  const page = document.body.dataset.page;
-  document.querySelectorAll('[data-nav]').forEach((link) => {
-    if (link.dataset.nav === page) link.classList.add('active');
-  });
-}
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function formatSessionRemaining(seconds) {
-  const safe = Math.max(0, Number(seconds || 0));
-  const hours = Math.floor(safe / 3600);
-  const minutes = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-  if (hours > 0) return `${hours}시간 ${minutes}분 ${secs}초`;
-  return `${minutes}분 ${secs}초`;
-}
+const {
+  toastEl,
+  statusLabelMap,
+  assetTypeLabelMap,
+  licenseStatusLabelMap,
+  licenseToneLabelMap,
+  licenseToneClassMap,
+  getAssetStatusTone,
+  showToast,
+  openConfirmModal,
+  openAlertModal,
+  api,
+  toNullable,
+  toNullableNumber,
+  formatNumberKR,
+  formatDateKR,
+  formatDateTimeKR,
+  setActiveMenu,
+  applyCommonSidebarNav,
+  initSidebarToggle,
+  escapeHtml,
+  formatSessionRemaining,
+} = window.ITAMCommon;
 
 const authUiState = {
   me: null,
@@ -140,6 +36,15 @@ const authUiState = {
   touchInFlight: false,
   activityBound: false,
 };
+const USER_ROLE_LABELS = {
+  admin: '관리자',
+  asset_manager: '자산담당',
+  user: '사용자',
+};
+
+function getUserRoleLabel(role) {
+  return USER_ROLE_LABELS[role] || role || '-';
+}
 
 function stopSessionTimer() {
   if (authUiState.timerId) {
@@ -210,6 +115,7 @@ function ensureMyInfoModal() {
   modal.innerHTML = `
     <div class="modal-backdrop" data-close-myinfo="1"></div>
     <div class="modal-dialog user-modal">
+      <button type="button" class="modal-close-x" id="myInfoCloseXBtn" data-close-myinfo="1" aria-label="닫기">✕</button>
       <h3>내 정보</h3>
       <div class="user-info-grid">
         <div><span>아이디</span><strong id="myInfoUsername">-</strong></div>
@@ -229,6 +135,7 @@ function ensureMyInfoModal() {
     if (target instanceof HTMLElement && target.dataset.closeMyinfo === '1') modal.classList.add('hidden');
   });
   modal.querySelector('#myInfoCloseBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
+  modal.querySelector('#myInfoCloseXBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
   modal.querySelector('#openPasswordModalBtn')?.addEventListener('click', () => {
     modal.classList.add('hidden');
     openPasswordModal();
@@ -304,7 +211,7 @@ function openPasswordModal() {
 function openMyInfoModal() {
   const modal = ensureMyInfoModal();
   if (!authUiState.me) return;
-  const roleLabel = authUiState.me.role === 'admin' ? '관리자' : authUiState.me.role;
+  const roleLabel = getUserRoleLabel(authUiState.me.role);
   const usernameEl = modal.querySelector('#myInfoUsername');
   const displayNameEl = modal.querySelector('#myInfoDisplayName');
   const roleEl = modal.querySelector('#myInfoRole');
@@ -325,6 +232,7 @@ function ensureAdminModal() {
   modal.innerHTML = `
     <div class="modal-backdrop" data-close-admin="1"></div>
     <div class="modal-dialog report-modal admin-modal">
+      <button type="button" class="modal-close-x" id="adminUserCloseXBtn" data-close-admin="1" aria-label="닫기">✕</button>
       <h3>사용자 관리</h3>
       <div class="card admin-create-card">
         <form id="adminUserCreateForm" class="grid-form">
@@ -344,6 +252,7 @@ function ensureAdminModal() {
             <label class="field-label">권한</label>
             <select name="role">
               <option value="user">사용자</option>
+              <option value="asset_manager">자산담당</option>
               <option value="admin">관리자</option>
             </select>
           </div>
@@ -371,11 +280,18 @@ function ensureAdminModal() {
     </div>
   `;
   document.body.appendChild(modal);
+  const closeAdminModal = () => modal.classList.add('hidden');
   modal.addEventListener('click', (event) => {
     const target = event.target;
-    if (target instanceof HTMLElement && target.dataset.closeAdmin === '1') modal.classList.add('hidden');
+    if (!(target instanceof HTMLElement)) return;
+    if (target.dataset.closeAdmin === '1' || target.closest('[data-close-admin="1"]')) closeAdminModal();
   });
-  modal.querySelector('#adminUserCloseBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
+  modal.querySelector('#adminUserCloseBtn')?.addEventListener('click', closeAdminModal);
+  modal.querySelector('#adminUserCloseXBtn')?.addEventListener('click', closeAdminModal);
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!modal.classList.contains('hidden')) closeAdminModal();
+  });
   return modal;
 }
 
@@ -393,6 +309,7 @@ function ensureAdminPasswordModal() {
   modal.innerHTML = `
     <div class="modal-backdrop" data-close-admin-password="1"></div>
     <div class="modal-dialog user-modal">
+      <button type="button" class="modal-close-x" id="adminUserPasswordCloseXBtn" data-close-admin-password="1" aria-label="닫기">✕</button>
       <h3>사용자 비밀번호 변경</h3>
       <p class="page-sub" id="adminPasswordTargetUser">대상 사용자: -</p>
       <form id="adminUserPasswordForm" class="my-password-form">
@@ -423,6 +340,7 @@ function ensureAdminPasswordModal() {
     if (target instanceof HTMLElement && target.dataset.closeAdminPassword === '1') close();
   });
   modal.querySelector('#adminUserPasswordCloseBtn')?.addEventListener('click', close);
+  modal.querySelector('#adminUserPasswordCloseXBtn')?.addEventListener('click', close);
   modal.querySelector('#adminUserPasswordForm')?.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!adminPasswordState.userId) return;
@@ -460,7 +378,14 @@ function renderAdminUsers(users) {
   if (!body) return;
   body.innerHTML = users
     .map((u) => {
-      const roleLabel = u.role === 'admin' ? '관리자' : '사용자';
+      const roleLabel = getUserRoleLabel(u.role);
+      const roleOptions = [
+        ['user', '사용자'],
+        ['asset_manager', '자산담당'],
+        ['admin', '관리자'],
+      ]
+        .map(([value, label]) => `<option value="${value}" ${u.role === value ? 'selected' : ''}>${label}</option>`)
+        .join('');
       return `
         <tr>
           <td>${u.id}</td>
@@ -471,7 +396,8 @@ function renderAdminUsers(users) {
           <td>
             <div class="ref-actions">
               <button class="ghost" data-user-action="toggle-active" data-id="${u.id}" data-next="${u.is_active ? '0' : '1'}">${u.is_active ? '비활성화' : '활성화'}</button>
-              <button class="ghost" data-user-action="toggle-role" data-id="${u.id}" data-next-role="${u.role === 'admin' ? 'user' : 'admin'}">${u.role === 'admin' ? '사용자권한' : '관리자권한'}</button>
+              <select class="ghost" data-user-role-select="${u.id}" aria-label="권한 선택">${roleOptions}</select>
+              <button class="ghost" data-user-action="set-role" data-id="${u.id}">권한변경</button>
               <button class="ghost" data-user-action="reset-password" data-id="${u.id}" data-username="${escapeHtml(u.username)}">비밀번호변경</button>
               <button class="danger" data-user-action="delete" data-id="${u.id}">삭제</button>
             </div>
@@ -522,16 +448,23 @@ function bindAdminModalEvents() {
           method: 'PATCH',
           body: JSON.stringify({ is_active: target.dataset.next === '1' }),
         });
-      } else if (action === 'toggle-role') {
+      } else if (action === 'set-role') {
+        const roleSelect = tbody.querySelector(`[data-user-role-select="${userId}"]`);
+        const nextRole = roleSelect instanceof HTMLSelectElement ? roleSelect.value : '';
+        if (!nextRole) {
+          showToast('변경할 권한을 선택하세요.', true);
+          return;
+        }
         await api(`/api/v1/admin/users/${userId}`, {
           method: 'PATCH',
-          body: JSON.stringify({ role: target.dataset.nextRole }),
+          body: JSON.stringify({ role: nextRole }),
         });
       } else if (action === 'reset-password') {
         openAdminPasswordModal(userId, target.dataset.username || '');
         return;
       } else if (action === 'delete') {
-        if (!window.confirm('해당 사용자를 삭제할까요?')) return;
+        const confirmed = await openConfirmModal('해당 사용자를 삭제할까요?', '삭제');
+        if (!confirmed) return;
         await api(`/api/v1/admin/users/${userId}`, { method: 'DELETE' });
       }
       showToast('저장되었습니다');
@@ -570,7 +503,7 @@ async function mountAuthSection() {
     authUiState.lastTouchAt = Date.now();
     const section = document.createElement('section');
     section.className = 'auth-strip card';
-    const roleLabel = me.role === 'admin' ? '관리자' : me.role;
+    const roleLabel = getUserRoleLabel(me.role);
     const adminActionHtml =
       me.role === 'admin'
         ? '<button class="ghost auth-action" type="button" id="openAdminBtn">관리자 기능</button>'
@@ -605,15 +538,68 @@ async function mountAuthSection() {
 }
 
 function optionMarkup(items) {
-  return items.map((item) => `<option value="${item.id}">${item.name}</option>`).join('');
+  return items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('');
+}
+
+function optionMarkupByName(items) {
+  return items.map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.name)}</option>`).join('');
+}
+
+function normalizeTabName(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[()]/g, '');
+}
+
+async function loadCustomReferenceItemsByTabNameMap(nameMap) {
+  const tabs = await api('/api/v1/custom-reference-tabs');
+  const tabByNormalized = new Map(tabs.map((tab) => [normalizeTabName(tab.name), tab]));
+  const entries = Object.entries(nameMap);
+  const resolveTab = (rawNames) => {
+    const aliases = (Array.isArray(rawNames) ? rawNames : [rawNames]).map((name) => normalizeTabName(name)).filter(Boolean);
+    if (aliases.length === 0) return null;
+    for (const alias of aliases) {
+      const exact = tabByNormalized.get(alias);
+      if (exact) return exact;
+    }
+    return tabs.find((tab) => {
+      const normalizedTab = normalizeTabName(tab.name);
+      return aliases.some((alias) => normalizedTab.includes(alias) || alias.includes(normalizedTab));
+    }) || null;
+  };
+  const resolvedTabs = entries
+    .map(([key, names]) => [key, resolveTab(names)])
+    .filter(([, tab]) => Boolean(tab));
+  if (resolvedTabs.length === 0) return {};
+  const loaded = await Promise.all(
+    resolvedTabs.map(async ([key, tab]) => {
+      const items = await api(`/api/v1/custom-reference-tabs/${tab.id}/items`);
+      return [key, { tab, items }];
+    })
+  );
+  return Object.fromEntries(loaded);
+}
+
+async function loadAllCustomReferenceTabsWithItems() {
+  const tabs = await api('/api/v1/custom-reference-tabs');
+  if (!tabs.length) return [];
+  const rows = await Promise.all(
+    tabs.map(async (tab) => {
+      const items = await api(`/api/v1/custom-reference-tabs/${tab.id}/items`);
+      return { tab, items };
+    })
+  );
+  return rows;
 }
 
 
-async function loadReferenceOptions({ categorySelect, vendorSelect, locationSelect, stockTypeSelect, assetTypeSelect, assetStatusSelect, renewalCycleSelect, licenseStatusSelect }) {
-  const [categories, vendors, locations, stockTypes, assetTypes, assetStatuses, renewalCycles, licenseStatuses] = await Promise.all([
+async function loadReferenceOptions({ categorySelect, vendorSelect, locationSelect, workGroupSelect, stockTypeSelect, assetTypeSelect, assetStatusSelect, renewalCycleSelect, licenseStatusSelect }) {
+  const [categories, vendors, locations, workGroups, stockTypes, assetTypes, assetStatuses, renewalCycles, licenseStatuses] = await Promise.all([
     api('/api/v1/categories'),
     api('/api/v1/vendors'),
     api('/api/v1/locations'),
+    api('/api/v1/work-groups'),
     api('/api/v1/stock-types'),
     api('/api/v1/asset-types'),
     api('/api/v1/asset-statuses'),
@@ -621,16 +607,32 @@ async function loadReferenceOptions({ categorySelect, vendorSelect, locationSele
     api('/api/v1/license-statuses'),
   ]);
 
-  if (categorySelect) categorySelect.innerHTML = '<option value="">카테고리</option>' + optionMarkup(categories);
-  if (vendorSelect) vendorSelect.innerHTML = '<option value="">벤더</option>' + optionMarkup(vendors);
-  if (locationSelect) locationSelect.innerHTML = '<option value="">위치</option>' + optionMarkup(locations);
-  if (stockTypeSelect) stockTypeSelect.innerHTML = '<option value="">재고 형태</option>' + optionMarkup(stockTypes);
-  if (assetTypeSelect) assetTypeSelect.innerHTML = '<option value="">자산 유형</option>' + optionMarkup(assetTypes);
-  if (assetStatusSelect) assetStatusSelect.innerHTML = '<option value="">자산 상태</option>' + assetStatuses.map((item) => `<option value="${item.name}">${item.description || item.name}</option>`).join('');
-  if (renewalCycleSelect) renewalCycleSelect.innerHTML = '<option value="">갱신주기</option>' + optionMarkup(renewalCycles);
-  if (licenseStatusSelect) licenseStatusSelect.innerHTML = '<option value="">라이선스 상태</option>' + licenseStatuses.map((item) => `<option value="${item.name}">${item.description || item.name}</option>`).join('');
+  const fillSelect = (selectEl, defaultLabel, rows, valueKey = 'id', labeler = (row) => row.name) => {
+    if (!selectEl) return;
+    selectEl.replaceChildren();
+    const defaultOption = document.createElement('option');
+    defaultOption.value = '';
+    defaultOption.textContent = defaultLabel;
+    selectEl.append(defaultOption);
+    for (const row of rows || []) {
+      const option = document.createElement('option');
+      option.value = String(row?.[valueKey] ?? '');
+      option.textContent = String(labeler(row) ?? '');
+      selectEl.append(option);
+    }
+  };
 
-  return { categories, vendors, locations, stockTypes, assetTypes, assetStatuses, renewalCycles, licenseStatuses };
+  fillSelect(categorySelect, '자산분류', categories);
+  fillSelect(vendorSelect, '벤더', vendors);
+  fillSelect(locationSelect, '위치', locations);
+  fillSelect(workGroupSelect, '업무그룹', workGroups);
+  fillSelect(stockTypeSelect, '재고 형태', stockTypes);
+  fillSelect(assetTypeSelect, '자산유형', assetTypes, 'name', (item) => item.name);
+  fillSelect(assetStatusSelect, '자산상태', assetStatuses, 'name', (item) => item.name);
+  fillSelect(renewalCycleSelect, '갱신주기', renewalCycles, 'name', (item) => item.name);
+  fillSelect(licenseStatusSelect, '라이선스 상태', licenseStatuses, 'name', (item) => item.description || item.name);
+
+  return { categories, vendors, locations, workGroups, stockTypes, assetTypes, assetStatuses, renewalCycles, licenseStatuses };
 }
 
 function bindSimpleForm(formId, endpoint, builder, onSuccess) {
@@ -651,49 +653,151 @@ function bindSimpleForm(formId, endpoint, builder, onSuccess) {
 }
 
 function initDashboard() {
-  const statsEl = document.getElementById('stats');
+  const kpisEl = document.getElementById('dashboardKpis');
+  const statusMixBarEl = document.getElementById('statusMixBar');
+  const statusCoverageBadgeEl = document.getElementById('statusCoverageBadge');
   const statusDistListEl = document.getElementById('statusDistList');
   const assetTypeDistListEl = document.getElementById('assetTypeDistList');
+  const assetTypeIncludeZeroChk = document.getElementById('assetTypeIncludeZeroChk');
   const topCategoryListEl = document.getElementById('topCategoryList');
   const topLocationListEl = document.getElementById('topLocationList');
   const monthlyTrendListEl = document.getElementById('monthlyTrendList');
+  const dueSoonSummaryEl = document.getElementById('dueSoonSummary');
+  const operationalInsightListEl = document.getElementById('operationalInsightList');
+  const dataQualityListEl = document.getElementById('dataQualityList');
+  const riskMetricListEl = document.getElementById('riskMetricList');
+  const riskAssetBodyEl = document.getElementById('riskAssetBody');
+  const riskWeightBtn = document.getElementById('dashboardRiskWeightBtn');
   const dueSoonBody = document.getElementById('dueSoonBody');
   const recentBody = document.getElementById('recentAssetBody');
   const refreshBtn = document.getElementById('refreshDashboardBtn');
+  const dashboardViewSwitchEl = document.getElementById('dashboardViewSwitch');
+  const healthScoreRingEl = document.getElementById('healthScoreRing');
+  const healthScoreValueEl = document.getElementById('healthScoreValue');
+  const healthScoreMetaEl = document.getElementById('healthScoreMeta');
+  const healthScoreNoteEl = document.getElementById('healthScoreNote');
+  const monthlySparklineEl = document.getElementById('monthlySparkline');
+  const monthlyDeltaBadgeEl = document.getElementById('monthlyDeltaBadge');
+  const monthlySparklineMetaEl = document.getElementById('monthlySparklineMeta');
+  const dueHeatGridEl = document.getElementById('dueHeatGrid');
+  const dashboardState = {
+    monitor: null,
+    view: 'all',
+    riskWeights: {
+      contract_overdue: 40,
+      contract_due_30d: 28,
+      eos_overdue: 35,
+      eos_due_30d: 22,
+      missing_location: 12,
+      missing_work_group: 12,
+      missing_serial: 10,
+      missing_model: 6,
+      missing_ownership: 10,
+      age_over_5y: 14,
+      retired_discount: 8,
+    },
+  };
 
-  if (!statsEl) return;
+  if (!kpisEl) return;
   const dueTypeLabelMap = {
     warranty: '보증',
     contract: '계약',
     license: '라이선스',
   };
 
-  const renderStats = (summary) => {
-    const entries = [
-      ['전체 자산', summary.total_assets],
-      ['할당됨', summary.assigned_assets],
-      ['재고', summary.in_stock_assets],
-      ['유지보수', summary.maintenance_assets],
-      ['퇴역', summary.retired_assets],
-      ['30일 내 만료 라이선스', summary.expiring_licenses_30d],
+  const calcRate = (num, den) => {
+    if (!den) return 0;
+    return Math.round((num / den) * 100);
+  };
+
+  const clamp = (num, min, max) => Math.max(min, Math.min(max, num));
+
+  const applyDashboardView = (view) => {
+    dashboardState.view = view;
+    const sections = document.querySelectorAll('[data-dashboard-views]');
+    sections.forEach((section) => {
+      const raw = String(section.getAttribute('data-dashboard-views') || '');
+      const views = raw
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      const visible = view === 'all' || views.includes(view) || views.includes('all');
+      section.classList.toggle('hidden', !visible);
+    });
+    const buttons = dashboardViewSwitchEl?.querySelectorAll('button[data-dashboard-view]') || [];
+    buttons.forEach((button) => {
+      const active = button.dataset.dashboardView === view;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  };
+
+  const renderKpis = (summary, monitor) => {
+    const total = Number(summary.total_assets || 0);
+    const assigned = Number(summary.assigned_assets || 0);
+    const stock = Number(summary.in_stock_assets || 0);
+    const maintenance = Number(summary.maintenance_assets || 0);
+    const retired = Number(summary.retired_assets || 0);
+    const dueSoon30 = Number(monitor?.risk_metrics?.due_in_30_days || 0);
+    const overdue = Number(monitor?.risk_metrics?.overdue_due_items || 0);
+    const lastMonth = (monitor.monthly_registrations || []).at(-1)?.count || 0;
+    const cards = [
+      { label: '전체 자산', value: formatNumberKR(total), meta: '관리 대상', tone: 'neutral' },
+      { label: '할당됨', value: formatNumberKR(assigned), meta: `가동률 ${calcRate(assigned, total)}%`, tone: 'assigned' },
+      { label: '재고', value: formatNumberKR(stock), meta: `재고율 ${calcRate(stock, total)}%`, tone: 'stock' },
+      { label: '유지보수', value: formatNumberKR(maintenance), meta: '운영 관리 필요', tone: 'maintenance' },
+      { label: '임박 일정(30일)', value: formatNumberKR(dueSoon30), meta: `지연 ${formatNumberKR(overdue)}건`, tone: dueSoon30 ? 'risk' : 'neutral' },
+      { label: '최근 등록(당월)', value: formatNumberKR(lastMonth), meta: `퇴역 ${formatNumberKR(retired)}건`, tone: 'neutral' },
     ];
-    statsEl.innerHTML = entries.map(([k, v]) => `<div class="stat"><span>${k}</span><strong>${v}</strong></div>`).join('');
+    kpisEl.innerHTML = cards
+      .map(
+        (card) => `
+          <article class="dashboard-kpi kpi-tone-${card.tone}">
+            <div class="kpi-label">${escapeHtml(card.label)}</div>
+            <div class="kpi-value">${escapeHtml(card.value)}</div>
+            <div class="kpi-meta">${escapeHtml(card.meta)}</div>
+          </article>
+        `
+      )
+      .join('');
+  };
+
+  const renderStatusMix = (items, totalAssets) => {
+    if (!statusMixBarEl) return;
+    if (!items?.length || !totalAssets) {
+      statusMixBarEl.innerHTML = '<div class="dashboard-empty">데이터 없음</div>';
+      if (statusCoverageBadgeEl) statusCoverageBadgeEl.textContent = '커버리지 0%';
+      return;
+    }
+    statusMixBarEl.innerHTML = items
+      .map((item) => {
+        const pct = Math.max(1, Math.round((item.count / totalAssets) * 100));
+        const tone = String(item?.tone || '').trim() || getAssetStatusTone(item?.key || item?.label);
+        const toneClass = ['default', 'info', 'success', 'warning', 'danger'].includes(tone) ? tone : 'neutral';
+        return `<span class="mix-seg mix-${toneClass}" style="width:${pct}%" title="${escapeHtml(item.label)} ${item.count}건">${pct}%</span>`;
+      })
+      .join('');
+    if (statusCoverageBadgeEl) {
+      const covered = items.reduce((acc, item) => acc + Number(item.count || 0), 0);
+      statusCoverageBadgeEl.textContent = `커버리지 ${calcRate(covered, totalAssets)}%`;
+    }
   };
 
   const renderMetricList = (el, items, emptyText = '데이터 없음') => {
     if (!el) return;
     if (!items?.length) {
-      el.innerHTML = `<li class="page-sub">${emptyText}</li>`;
+      el.innerHTML = `<li class="page-sub dashboard-empty">${emptyText}</li>`;
       return;
     }
     const max = Math.max(...items.map((item) => item.count), 1);
+    const total = items.reduce((acc, item) => acc + Number(item.count || 0), 0);
     el.innerHTML = items
       .map(
         (item) => `
           <li class="metric-item">
             <div class="metric-head">
-              <span class="metric-label">${item.label}</span>
-              <span class="metric-value">${item.count}</span>
+              <span class="metric-label">${escapeHtml(item.label)}</span>
+              <span class="metric-value">${formatNumberKR(item.count)}건 · ${calcRate(item.count, total)}%</span>
             </div>
             <div class="metric-track"><div class="metric-bar" style="width:${Math.max(6, Math.round((item.count / max) * 100))}%"></div></div>
           </li>
@@ -705,24 +809,35 @@ function initDashboard() {
   const renderMonthlyTrend = (points) => {
     if (!monthlyTrendListEl) return;
     if (!points?.length) {
-      monthlyTrendListEl.innerHTML = '<div class="page-sub">데이터 없음</div>';
+      monthlyTrendListEl.innerHTML = '<div class="page-sub dashboard-empty">데이터 없음</div>';
       return;
     }
-    const max = Math.max(...points.map((p) => p.count), 1);
-    monthlyTrendListEl.innerHTML = points
+    const sortedPoints = [...points].sort((a, b) => String(b.month || '').localeCompare(String(a.month || ''), 'ko-KR'));
+    const max = Math.max(...sortedPoints.map((p) => p.count), 1);
+    monthlyTrendListEl.innerHTML = sortedPoints
       .map(
         (p) => `
-          <div class="trend-row">
-            <code>${p.month}</code>
+          <div class="trend-row dashboard-trend-row">
+            <code>${escapeHtml(p.month)}</code>
             <div class="trend-bar-wrap"><div class="trend-bar" style="width:${Math.max(6, Math.round((p.count / max) * 100))}%"></div></div>
-            <span class="trend-val">${p.count}</span>
+            <span class="trend-val">${formatNumberKR(p.count)}</span>
           </div>
         `
       )
       .join('');
   };
 
-  const renderDueSoon = (items) => {
+  const renderDueSoon = (items, riskMetrics) => {
+    const overdue = Number(riskMetrics?.overdue_due_items || 0);
+    const urgent = Number(riskMetrics?.due_in_30_days || 0);
+    const watch = Number(riskMetrics?.due_after_30_days || 0);
+    if (dueSoonSummaryEl) {
+      dueSoonSummaryEl.innerHTML = `
+        <span class="inline-chip chip-danger">지연 ${formatNumberKR(overdue)}</span>
+        <span class="inline-chip chip-warn">30일 이내 ${formatNumberKR(urgent)}</span>
+        <span class="inline-chip chip-info">예정 ${formatNumberKR(watch)}</span>
+      `;
+    }
     if (!dueSoonBody) return;
     if (!items?.length) {
       dueSoonBody.innerHTML = '<tr><td colspan="4" class="page-sub">임박 일정이 없습니다.</td></tr>';
@@ -731,879 +846,328 @@ function initDashboard() {
     dueSoonBody.innerHTML = items
       .map(
         (item) => `
-          <tr>
-            <td>${dueTypeLabelMap[item.due_type] || item.due_type}</td>
-            <td>${item.name}</td>
-            <td>${item.due_date}</td>
-            <td>${item.days_left >= 0 ? `D-${item.days_left}` : `D+${Math.abs(item.days_left)}`}</td>
+          <tr class="${item.days_left < 0 ? 'row-danger' : item.days_left <= 30 ? 'row-warn' : ''}">
+            <td>${escapeHtml(dueTypeLabelMap[item.due_type] || item.due_type)}</td>
+            <td>${escapeHtml(item.name)}</td>
+            <td>${formatDateKR(item.due_date)}</td>
+            <td>${item.days_left >= 0 ? `D-${formatNumberKR(item.days_left)}` : `D+${formatNumberKR(Math.abs(item.days_left))}`}</td>
           </tr>
         `
       )
       .join('');
   };
 
-  const renderRecent = (assets) => {
-    if (!recentBody) return;
-    recentBody.innerHTML = assets
-      .slice(0, 8)
-      .map((a) => `<tr><td><code>${a.asset_tag}</code></td><td>${a.name}</td><td>${assetTypeLabelMap[a.asset_type] || a.asset_type}</td><td>${statusLabelMap[a.status] || a.status}</td></tr>`)
-      .join('');
-  };
+  const renderModernSummary = (summary, monitor) => {
+    const healthSummary = monitor?.health_summary || {};
+    const riskMetrics = monitor?.risk_metrics || {};
+    const healthScore = clamp(Number(healthSummary.score || 0), 0, 100);
+    const healthTone = String(healthSummary.tone || '주의');
+    const overdue = Number(riskMetrics.overdue_due_items || 0);
+    const due30 = Number(riskMetrics.due_in_30_days || 0);
+    const missingCritical = Number(healthSummary.missing_critical || riskMetrics.missing_critical || 0);
+    if (healthScoreRingEl) {
+      healthScoreRingEl.style.background = `conic-gradient(#1c8df5 ${healthScore}%, #dfe8f3 ${healthScore}% 100%)`;
+    }
+    if (healthScoreValueEl) healthScoreValueEl.textContent = `${healthScore}`;
+    if (healthScoreMetaEl) healthScoreMetaEl.textContent = `${healthTone} · 기준 100`;
+    if (healthScoreNoteEl) {
+      healthScoreNoteEl.textContent = `핵심누락 ${formatNumberKR(missingCritical)}건 · 지연 ${formatNumberKR(overdue)}건 · 30일 이내 ${formatNumberKR(due30)}건`;
+    }
 
-  const refresh = async () => {
-    try {
-      const [monitor, assets] = await Promise.all([api('/api/v1/dashboard/monitor'), api('/api/v1/assets?sort_by=created_at&sort_order=desc')]);
-      renderStats(monitor.summary);
-      renderMetricList(statusDistListEl, monitor.status_distribution);
-      renderMetricList(assetTypeDistListEl, monitor.asset_type_distribution);
-      renderMetricList(topCategoryListEl, monitor.top_categories, '카테고리 데이터 없음');
-      renderMetricList(topLocationListEl, monitor.top_locations, '위치 데이터 없음');
-      renderMonthlyTrend(monitor.monthly_registrations);
-      renderDueSoon(monitor.due_soon);
-      renderRecent(assets);
-    } catch (e) {
-      showToast(e.message, true);
+    const points = Array.isArray(monitor?.monthly_registrations) ? [...monitor.monthly_registrations] : [];
+    const ordered = points.sort((a, b) => String(a.month || '').localeCompare(String(b.month || ''), 'ko-KR'));
+    const max = Math.max(...ordered.map((p) => Number(p.count || 0)), 1);
+    if (monthlySparklineEl) {
+      monthlySparklineEl.innerHTML = ordered.length
+        ? ordered
+            .map((p) => {
+              const h = clamp(Math.round((Number(p.count || 0) / max) * 100), 8, 100);
+              return `<span class="spark-col" style="height:${h}%" title="${escapeHtml(String(p.month || '-'))}: ${formatNumberKR(p.count)}건"></span>`;
+            })
+            .join('')
+        : '<span class="dashboard-empty">데이터 없음</span>';
+    }
+    const last = Number(ordered.at(-1)?.count || 0);
+    const prev = Number(ordered.at(-2)?.count || 0);
+    const delta = last - prev;
+    if (monthlyDeltaBadgeEl) {
+      monthlyDeltaBadgeEl.textContent = `${delta >= 0 ? '+' : ''}${formatNumberKR(delta)}건`;
+      monthlyDeltaBadgeEl.classList.toggle('dash-delta-plus', delta >= 0);
+      monthlyDeltaBadgeEl.classList.toggle('dash-delta-minus', delta < 0);
+    }
+    if (monthlySparklineMetaEl) {
+      monthlySparklineMetaEl.textContent = ordered.length
+        ? `최근 ${ordered.length}개월 · 최대 ${formatNumberKR(max)}건`
+        : '월별 등록 데이터가 없습니다.';
+    }
+
+    const heatCells = [
+      { label: '지연 일정', value: overdue, tone: overdue >= 5 ? 'high' : overdue >= 2 ? 'mid' : 'low' },
+      { label: '30일 이내', value: due30, tone: due30 >= 10 ? 'high' : due30 >= 4 ? 'mid' : 'low' },
+      { label: '핵심누락', value: missingCritical, tone: missingCritical >= 10 ? 'high' : missingCritical >= 4 ? 'mid' : 'low' },
+      { label: '유지보수', value: Number(summary?.maintenance_assets || 0), tone: Number(summary?.maintenance_assets || 0) >= 8 ? 'mid' : 'low' },
+      { label: '퇴역/폐기', value: Number(summary?.retired_assets || 0), tone: Number(summary?.retired_assets || 0) >= 8 ? 'mid' : 'low' },
+      { label: '재고', value: Number(summary?.in_stock_assets || 0), tone: Number(summary?.in_stock_assets || 0) >= 20 ? 'mid' : 'low' },
+    ];
+    if (dueHeatGridEl) {
+      dueHeatGridEl.innerHTML = heatCells
+        .map(
+          (cell) => `
+            <div class="heat-cell heat-${cell.tone}">
+              <span class="heat-label">${escapeHtml(cell.label)}</span>
+              <strong class="heat-value">${formatNumberKR(cell.value)}</strong>
+            </div>
+          `
+      )
+      .join('');
     }
   };
 
-  refreshBtn?.addEventListener('click', refresh);
-  refresh();
-}
+  const renderComputedInsights = (monitor) => {
+    const insights = monitor?.operational_insights || {};
+    const quality = monitor?.data_quality || {};
+    const makeList = (el, rows) => {
+      if (!el) return;
+      el.innerHTML = rows
+        .map(
+          ([k, v]) => `
+            <li class="metric-item">
+              <div class="metric-head">
+                <span class="metric-label">${escapeHtml(k)}</span>
+                <span class="metric-value">${escapeHtml(v)}</span>
+              </div>
+            </li>
+          `
+        )
+        .join('');
+    };
 
-function initReferencePage() {
-  const categoryList = document.getElementById('refCategoryList');
-  const vendorList = document.getElementById('refVendorList');
-  const locationList = document.getElementById('refLocationList');
-  const stockTypeList = document.getElementById('refStockTypeList');
-  const assetTypeList = document.getElementById('refAssetTypeList');
-  const assetStatusList = document.getElementById('refAssetStatusList');
-  const licenseStatusList = document.getElementById('refLicenseStatusList');
-  const renewalCycleList = document.getElementById('refRenewalCycleList');
-  const tabMenu = document.getElementById('referenceTabMenu');
-  const editModal = document.getElementById('refEditModal');
-  const editForm = document.getElementById('refEditForm');
-  const editNameInput = document.getElementById('refEditName');
-  const editCancelBtn = document.getElementById('refEditCancelBtn');
-  const editState = { type: null, id: null };
-
-  const renderReferenceList = (el, items, type) => {
-    if (!el) return;
-    el.innerHTML = items
-      .map((item) => {
-        const toneControl =
-          type === 'license-statuses'
-            ? `<span class="license-tone-wrap">
-                <select class="license-tone-select" data-ref-type="${type}" data-ref-id="${item.id}" data-action="tone-select">
-                  ${Object.keys(licenseToneLabelMap)
-                    .map(
-                      (tone) =>
-                        `<option value="${tone}" ${item.badge_tone === tone ? 'selected' : ''}>${licenseToneLabelMap[tone]}</option>`
-                    )
-                    .join('')}
-                </select>
-                <button class="ghost" title="톤 저장" data-ref-type="${type}" data-ref-id="${item.id}" data-action="tone-save">색상저장</button>
-              </span>`
-            : '';
-        return `
-        <li class="ref-item" data-ref-type="${type}" data-ref-id="${item.id}">
-          <div class="ref-row">
-            <div class="ref-main">
-              <span class="drag-handle" title="드래그하여 순서 변경" aria-label="순서 이동 핸들">
-                <span class="dot-grid" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-              </span>
-              <span class="ref-name">${item.name}</span>
-              ${toneControl}
-              <span class="usage-badge">사용 ${item.usage_count ?? 0}</span>
-            </div>
-            <div class="ref-actions">
-              <button class="ghost" title="이름 수정" data-ref-type="${type}" data-ref-id="${item.id}" data-action="edit">✏️</button>
-              <button class="ghost" title="위로" data-ref-type="${type}" data-ref-id="${item.id}" data-direction="up">⤴</button>
-              <button class="ghost" title="아래로" data-ref-type="${type}" data-ref-id="${item.id}" data-direction="down">⤵</button>
-              <button class="${(item.usage_count ?? 0) === 0 ? 'danger' : 'ghost'}" ${
-          (item.usage_count ?? 0) === 0 ? '' : 'disabled'
-        } title="${(item.usage_count ?? 0) === 0 ? '삭제' : '사용중이라 삭제 불가'}" data-ref-type="${type}" data-ref-id="${item.id}" data-action="delete">🗑</button>
-            </div>
-          </div>
-        </li>
-      `;
-      })
-      .join('');
+    makeList(operationalInsightListEl, [
+      ['평균 도입 연차', insights.average_purchase_age_years !== null && insights.average_purchase_age_years !== undefined ? `${insights.average_purchase_age_years}년` : '-'],
+      ['계약종료 90일 이내', `${formatNumberKR(insights.contracts_due_90d || 0)}건`],
+      ['EOS 90일 이내', `${formatNumberKR(insights.eos_due_90d || 0)}건`],
+      ['최근 30일 신규 등록', `${formatNumberKR(insights.recent_assets_30d || 0)}건`],
+    ]);
+    makeList(dataQualityListEl, [
+      ['위치 입력률', `${formatNumberKR(quality.location_rate || 0)}%`],
+      ['업무그룹 입력률', `${formatNumberKR(quality.work_group_rate || 0)}%`],
+      ['계약종료일 입력률', `${formatNumberKR(quality.contract_end_rate || 0)}%`],
+      ['EOS예정일 입력률', `${formatNumberKR(quality.eos_rate || 0)}%`],
+      ['시리얼 입력률', `${formatNumberKR(quality.serial_rate || 0)}%`],
+      ['자산소유 정보 입력률', `${formatNumberKR(quality.ownership_rate || 0)}%`],
+    ]);
   };
 
-  const persistOrder = async (listEl, type) => {
-    const ids = Array.from(listEl.querySelectorAll('.ref-item')).map((el) => Number(el.dataset.refId));
-    await api(`/api/v1/${type}/reorder`, { method: 'POST', body: JSON.stringify({ ids }) });
-  };
-
-  const bindDragSort = (listEl, type) => {
-    if (!listEl) return;
-    let draggingEl = null;
-    let dirtyOrder = false;
-    let markerEl = null;
-    let moveHandler = null;
-    let upHandler = null;
-
-    const clearDropMarks = () => {
-      listEl.querySelectorAll('.ref-item.drop-before, .ref-item.drop-after').forEach((item) => {
-        item.classList.remove('drop-before', 'drop-after');
+  const renderAssetTypeDistribution = (monitor) => {
+    const includeZero = Boolean(assetTypeIncludeZeroChk?.checked);
+    const items = [...(monitor?.asset_type_distribution || [])]
+      .filter((item) => (includeZero ? true : Number(item.count || 0) > 0))
+      .sort((a, b) => {
+        const diff = Number(b.count || 0) - Number(a.count || 0);
+        if (diff !== 0) return diff;
+        return String(a.label || '').localeCompare(String(b.label || ''), 'ko-KR');
       });
-      markerEl = null;
-    };
-
-    const onPointerDown = (event) => {
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      const handle = target.closest('.drag-handle');
-      if (!handle) return;
-      const item = handle.closest('.ref-item');
-      if (!item) return;
-      event.preventDefault();
-      draggingEl = item;
-      dirtyOrder = false;
-      clearDropMarks();
-      item.classList.add('dragging');
-      moveHandler = (moveEvent) => {
-        if (!draggingEl) return;
-        const overEl = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-        if (!(overEl instanceof Element)) return;
-        const overItem = overEl.closest('.ref-item');
-        if (!overItem || overItem === draggingEl || !listEl.contains(overItem)) return;
-        const rect = overItem.getBoundingClientRect();
-        const before = moveEvent.clientY < rect.top + rect.height / 2;
-        clearDropMarks();
-        overItem.classList.add(before ? 'drop-before' : 'drop-after');
-        markerEl = overItem;
-        const next = before ? overItem : overItem.nextSibling;
-        if (next !== draggingEl) {
-          listEl.insertBefore(draggingEl, next);
-          dirtyOrder = true;
-        }
-      };
-      upHandler = async () => {
-        document.removeEventListener('mousemove', moveHandler);
-        document.removeEventListener('mouseup', upHandler);
-        clearDropMarks();
-        if (draggingEl) draggingEl.classList.remove('dragging');
-        draggingEl = null;
-        if (!dirtyOrder) return;
-        try {
-          await persistOrder(listEl, type);
-          showToast('순서가 저장되었습니다');
-        } catch (e) {
-          showToast(e.message, true);
-          await refreshRefs();
-        } finally {
-          dirtyOrder = false;
-        }
-      };
-      document.addEventListener('mousemove', moveHandler);
-      document.addEventListener('mouseup', upHandler);
-    };
-
-    listEl.addEventListener('mousedown', onPointerDown);
+    renderMetricList(assetTypeDistListEl, items, includeZero ? '자산유형 데이터 없음' : '0건 초과 자산유형이 없습니다');
   };
 
-  const refreshRefs = async () => {
-    try {
-      const [categories, vendors, locations, stockTypes, assetTypes, assetStatuses, licenseStatuses, renewalCycles] = await Promise.all([
-        api('/api/v1/categories'),
-        api('/api/v1/vendors'),
-        api('/api/v1/locations'),
-        api('/api/v1/stock-types'),
-        api('/api/v1/asset-types'),
-        api('/api/v1/asset-statuses'),
-        api('/api/v1/license-statuses'),
-        api('/api/v1/renewal-cycles'),
-      ]);
-      renderReferenceList(categoryList, categories, 'categories');
-      renderReferenceList(vendorList, vendors, 'vendors');
-      renderReferenceList(locationList, locations, 'locations');
-      renderReferenceList(stockTypeList, stockTypes, 'stock-types');
-      renderReferenceList(assetTypeList, assetTypes, 'asset-types');
-      renderReferenceList(assetStatusList, assetStatuses, 'asset-statuses');
-      renderReferenceList(licenseStatusList, licenseStatuses, 'license-statuses');
-      renderReferenceList(renewalCycleList, renewalCycles, 'renewal-cycles');
-    } catch (e) {
-      showToast(e.message, true);
-    }
-  };
-
-  bindSimpleForm('categoryForm', '/api/v1/categories', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
-  bindSimpleForm('vendorForm', '/api/v1/vendors', (fd) => ({ name: fd.get('name'), support_email: null, support_phone: null }), refreshRefs);
-  bindSimpleForm('locationForm', '/api/v1/locations', (fd) => ({ name: fd.get('name'), address: null }), refreshRefs);
-  bindSimpleForm('stockTypeForm', '/api/v1/stock-types', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
-  bindSimpleForm('assetTypeForm', '/api/v1/asset-types', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
-  bindSimpleForm('assetStatusForm', '/api/v1/asset-statuses', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
-  bindSimpleForm(
-    'licenseStatusForm',
-    '/api/v1/license-statuses',
-    (fd) => ({ name: fd.get('name'), description: null, badge_tone: fd.get('badge_tone') || 'info' }),
-    refreshRefs
-  );
-  bindSimpleForm('renewalCycleForm', '/api/v1/renewal-cycles', (fd) => ({ name: fd.get('name'), description: null }), refreshRefs);
-
-  const onMove = async (event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLButtonElement)) return;
-    if (target.disabled) return;
-    const type = target.dataset.refType;
-    const id = target.dataset.refId;
-    const action = target.dataset.action;
-    const direction = target.dataset.direction;
-    if (!type || !id) return;
-    try {
-      if (action === 'edit') {
-        const currentName = target.closest('.ref-item')?.querySelector('.ref-name')?.textContent?.trim() || '';
-        editState.type = type;
-        editState.id = id;
-        if (editNameInput) editNameInput.value = currentName;
-        editModal?.classList.remove('hidden');
-        editNameInput?.focus();
-        editNameInput?.select();
-        return;
-      } else if (action === 'tone-save') {
-        const select = target
-          .closest('.ref-item')
-          ?.querySelector('select[data-action="tone-select"]');
-        const badgeTone = select instanceof HTMLSelectElement ? select.value : '';
-        if (!badgeTone) return showToast('톤을 선택하세요.', true);
-        await api(`/api/v1/${type}/${id}/style`, { method: 'PATCH', body: JSON.stringify({ badge_tone: badgeTone }) });
-      } else if (action === 'delete') {
-        await api(`/api/v1/${type}/${id}`, { method: 'DELETE' });
-      } else if (direction) {
-        await api(`/api/v1/${type}/${id}/move?direction=${direction}`, { method: 'POST' });
-      }
-      await refreshRefs();
-    } catch (e) {
-      showToast(e.message, true);
-    }
-  };
-
-  categoryList?.addEventListener('click', onMove);
-  vendorList?.addEventListener('click', onMove);
-  locationList?.addEventListener('click', onMove);
-  stockTypeList?.addEventListener('click', onMove);
-  assetTypeList?.addEventListener('click', onMove);
-  assetStatusList?.addEventListener('click', onMove);
-  licenseStatusList?.addEventListener('click', onMove);
-  renewalCycleList?.addEventListener('click', onMove);
-
-  const closeEditModal = () => {
-    editModal?.classList.add('hidden');
-    editState.type = null;
-    editState.id = null;
-    if (editForm) editForm.reset();
-  };
-
-  editModal?.addEventListener('click', (event) => {
-    const target = event.target;
-    if (target instanceof HTMLElement && target.dataset.close === '1') closeEditModal();
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && editModal && !editModal.classList.contains('hidden')) closeEditModal();
-  });
-  editCancelBtn?.addEventListener('click', closeEditModal);
-  editForm?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (!editState.type || !editState.id || !editNameInput) return;
-    const nextName = editNameInput.value.trim();
-    if (!nextName) return showToast('이름을 입력하세요.', true);
-    try {
-      await api(`/api/v1/${editState.type}/${editState.id}`, { method: 'PATCH', body: JSON.stringify({ name: nextName }) });
-      closeEditModal();
-      await refreshRefs();
-      showToast('수정되었습니다');
-    } catch (e) {
-      showToast(e.message, true);
-    }
-  });
-  bindDragSort(categoryList, 'categories');
-  bindDragSort(vendorList, 'vendors');
-  bindDragSort(locationList, 'locations');
-  bindDragSort(stockTypeList, 'stock-types');
-  bindDragSort(assetTypeList, 'asset-types');
-  bindDragSort(assetStatusList, 'asset-statuses');
-  bindDragSort(licenseStatusList, 'license-statuses');
-  bindDragSort(renewalCycleList, 'renewal-cycles');
-
-  tabMenu?.addEventListener('click', (event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLButtonElement)) return;
-    const tab = target.dataset.tab;
-    if (!tab) return;
-
-    tabMenu.querySelectorAll('.tab-btn').forEach((btn) => btn.classList.remove('active'));
-    target.classList.add('active');
-
-    document.querySelectorAll('.tab-panel').forEach((panel) => panel.classList.remove('active'));
-    const selected = document.querySelector(`.tab-panel[data-panel="${tab}"]`);
-    if (selected) selected.classList.add('active');
-  });
-
-  refreshRefs();
-}
-
-function initAssetCreatePage() {
-  const form = document.getElementById('assetForm');
-  if (!form) return;
-
-  loadReferenceOptions({
-    categorySelect: document.getElementById('categorySelect'),
-    vendorSelect: document.getElementById('vendorSelect'),
-    locationSelect: document.getElementById('locationSelect'),
-    stockTypeSelect: document.getElementById('stockTypeSelect'),
-    assetTypeSelect: document.getElementById('assetTypeSelect'),
-    assetStatusSelect: document.getElementById('assetStatus'),
-    renewalCycleSelect: document.getElementById('renewalCycleSelect'),
-  }).catch((e) => showToast(e.message, true));
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    try {
-      const fd = new FormData(form);
-      const payload = {
-        asset_tag: fd.get('asset_tag'),
-        name: fd.get('name'),
-        asset_type: fd.get('asset_type'),
-        serial_number: toNullable(fd.get('serial_number')),
-        model_number: toNullable(fd.get('model_number')),
-        license_plan: toNullable(fd.get('license_plan')),
-        purchase_date: toNullable(fd.get('purchase_date')),
-        purchase_cost: toNullableNumber(fd.get('purchase_cost')),
-        warranty_expiry: toNullable(fd.get('warranty_expiry')),
-        contract_start_date: toNullable(fd.get('contract_start_date')),
-        contract_end_date: toNullable(fd.get('contract_end_date')),
-        renewal_cycle: toNullable(fd.get('renewal_cycle')),
-        status: fd.get('status'),
-        notes: toNullable(fd.get('notes')),
-        category_id: toNullableNumber(fd.get('category_id')),
-        vendor_id: toNullableNumber(fd.get('vendor_id')),
-        location_id: toNullableNumber(fd.get('location_id')),
-        stock_type_id: toNullableNumber(fd.get('stock_type_id')),
-      };
-      await api('/api/v1/assets', { method: 'POST', body: JSON.stringify(payload) });
-      showToast('자산이 등록되었습니다');
-      form.reset();
-    } catch (e) {
-      showToast(e.message, true);
-    }
-  });
-}
-
-function initAssetListPage() {
-  const bodyEl = document.getElementById('assetTableBody');
-  const exportBtn = document.getElementById('assetExportBtn');
-  const searchInput = document.getElementById('assetSearchInput');
-  const typeFilter = document.getElementById('assetTypeFilter');
-  const statusFilter = document.getElementById('assetStatusFilter');
-  const categoryFilter = document.getElementById('assetCategoryFilter');
-  const vendorFilter = document.getElementById('assetVendorFilter');
-  const locationFilter = document.getElementById('assetLocationFilter');
-  const stockTypeFilter = document.getElementById('assetStockTypeFilter');
-  const sortBy = document.getElementById('assetSortBySelect');
-  const sortOrder = document.getElementById('assetSortOrderSelect');
-  const memoModal = document.getElementById('assetMemoModal');
-  const memoForm = document.getElementById('assetMemoForm');
-  const memoInput = document.getElementById('assetMemoInput');
-  const memoCancelBtn = document.getElementById('assetMemoCancelBtn');
-  const detailModal = document.getElementById('assetDetailModal');
-  const detailBody = document.getElementById('assetDetailBody');
-  const detailCloseBtn = document.getElementById('assetDetailCloseBtn');
-  const detailPrintBtn = document.getElementById('assetDetailPrintBtn');
-  const editModal = document.getElementById('assetEditModal');
-  const editForm = document.getElementById('assetEditForm');
-  const editCancelBtn = document.getElementById('assetEditCancelBtn');
-  const historyModal = document.getElementById('assetHistoryModal');
-  const historyBody = document.getElementById('assetHistoryBody');
-  const historyCloseBtn = document.getElementById('assetHistoryCloseBtn');
-
-  if (!bodyEl) return;
-
-  let refs = { categories: [], vendors: [], locations: [], stockTypes: [], assetTypes: [], assetStatuses: [], renewalCycles: [] };
-  const memoState = { assetId: null };
-  const detailState = { asset: null };
-  const editState = { assetId: null };
-
-  const refName = (items, id) => {
-    if (!id) return '-';
-    const found = items.find((i) => i.id === id);
-    return found ? found.name : `#${id}`;
-  };
-
-  const queryString = () => {
-    const p = new URLSearchParams();
-    if (searchInput.value.trim()) p.set('q', searchInput.value.trim());
-    if (typeFilter.value) p.set('asset_type', typeFilter.value);
-    if (statusFilter.value) p.set('status', statusFilter.value);
-    if (categoryFilter?.value) p.set('category_id', categoryFilter.value);
-    if (vendorFilter?.value) p.set('vendor_id', vendorFilter.value);
-    if (locationFilter?.value) p.set('location_id', locationFilter.value);
-    if (stockTypeFilter?.value) p.set('stock_type_id', stockTypeFilter.value);
-    p.set('sort_by', sortBy.value || 'id');
-    p.set('sort_order', sortOrder.value || 'desc');
-    return p.toString();
-  };
-
-  const setSelectOptions = (el, items, allLabel, labeler = (item) => item.name) => {
-    if (!el) return;
-    const prev = el.value;
-    el.innerHTML = `<option value="">${allLabel}</option>` + items.map((item) => `<option value="${item.id}">${labeler(item)}</option>`).join('');
-    if (prev && items.some((item) => String(item.id) === prev)) el.value = prev;
-  };
-
-  const setCodeOptions = (el, items, allLabel, labeler) => {
-    if (!el) return;
-    const prev = el.value;
-    el.innerHTML = `<option value="">${allLabel}</option>` + items.map((item) => `<option value="${item.name}">${labeler(item)}</option>`).join('');
-    if (prev && items.some((item) => item.name === prev)) el.value = prev;
-  };
-
-  const render = (assets) => {
-    bodyEl.innerHTML = assets
-      .map((a) => {
-        const encodedNotes = encodeURIComponent(a.notes || '');
-        const memoBtn = `<button class="ghost memo-btn ${a.notes ? 'has-note' : ''}" data-action="memo" data-id="${a.id}" data-notes="${encodedNotes}">📝 메모</button>`;
-        const actionBtns = `
-          <div class="ref-actions">
-            <button class="ghost" data-action="edit" data-id="${a.id}">✏️ 수정</button>
-            <button class="ghost" data-action="history" data-id="${a.id}">🕘 이력</button>
-          </div>`;
-        return `<tr class="asset-row-clickable" data-asset-id="${a.id}">
-          <td>${a.id}</td>
-          <td><code>${a.asset_tag}</code></td>
-          <td>${a.name}</td>
-          <td>${assetTypeLabelMap[a.asset_type] || a.asset_type}</td>
-          <td>${statusLabelMap[a.status] || a.status}</td>
-          <td>${a.license_plan || '-'}</td>
-          <td>${formatDateKR(a.contract_end_date)}</td>
-          <td>${refName(refs.categories, a.category_id)}</td>
-          <td>${refName(refs.vendors, a.vendor_id)}</td>
-          <td>${refName(refs.locations, a.location_id)}</td>
-          <td>${memoBtn}</td>
-          <td>${actionBtns}</td>
-        </tr>`;
-      })
-      .join('');
-  };
-
-  const closeMemoModal = () => {
-    memoModal?.classList.add('hidden');
-    memoState.assetId = null;
-    if (memoForm) memoForm.reset();
-  };
-
-  const closeDetailModal = () => {
-    detailModal?.classList.add('hidden');
-    if (detailBody) detailBody.innerHTML = '';
-    detailState.asset = null;
-  };
-
-  const closeEditModal = () => {
-    editModal?.classList.add('hidden');
-    editState.assetId = null;
-    editForm?.reset();
-  };
-
-  const closeHistoryModal = () => {
-    historyModal?.classList.add('hidden');
-    if (historyBody) historyBody.innerHTML = '';
-  };
-
-  const setRefIdSelect = (el, items, selected, allLabel = '선택') => {
-    if (!el) return;
-    el.innerHTML = `<option value="">${allLabel}</option>` + items.map((item) => `<option value="${item.id}">${item.name}</option>`).join('');
-    if (selected !== null && selected !== undefined) el.value = String(selected);
-  };
-
-  const setRefCodeSelect = (el, items, selected, allLabel = '선택') => {
-    if (!el) return;
-    el.innerHTML = `<option value="">${allLabel}</option>` + items.map((item) => `<option value="${item.name}">${item.name}</option>`).join('');
-    if (selected !== null && selected !== undefined) el.value = String(selected);
-  };
-
-  const fillEditForm = (asset) => {
-    if (!editForm) return;
-    editState.assetId = asset.id;
-    editForm.elements.asset_tag.value = asset.asset_tag || '';
-    editForm.elements.name.value = asset.name || '';
-    editForm.elements.serial_number.value = asset.serial_number || '';
-    editForm.elements.model_number.value = asset.model_number || '';
-    editForm.elements.license_plan.value = asset.license_plan || '';
-    editForm.elements.purchase_date.value = asset.purchase_date || '';
-    editForm.elements.purchase_cost.value = asset.purchase_cost ?? '';
-    editForm.elements.warranty_expiry.value = asset.warranty_expiry || '';
-    editForm.elements.contract_start_date.value = asset.contract_start_date || '';
-    editForm.elements.contract_end_date.value = asset.contract_end_date || '';
-    editForm.elements.notes.value = asset.notes || '';
-    setRefIdSelect(editForm.elements.category_id, refs.categories, asset.category_id, '카테고리');
-    setRefIdSelect(editForm.elements.vendor_id, refs.vendors, asset.vendor_id, '벤더');
-    setRefIdSelect(editForm.elements.location_id, refs.locations, asset.location_id, '위치');
-    setRefIdSelect(editForm.elements.stock_type_id, refs.stockTypes, asset.stock_type_id, '재고 형태');
-    setRefCodeSelect(editForm.elements.asset_type, refs.assetTypes, asset.asset_type, '자산 유형');
-    setRefCodeSelect(editForm.elements.status, refs.assetStatuses, asset.status, '자산 상태');
-    setRefCodeSelect(editForm.elements.renewal_cycle, refs.renewalCycles, asset.renewal_cycle, '갱신주기');
-  };
-
-  const renderDetail = (asset) => {
-    if (!detailBody) return;
-    const statusClassMap = {
-      재고: 'status-in-stock',
-      할당됨: 'status-assigned',
-      유지보수: 'status-maintenance',
-      퇴역: 'status-retired',
-      폐기: 'status-disposed',
-      in_stock: 'status-in-stock',
-      assigned: 'status-assigned',
-      maintenance: 'status-maintenance',
-      retired: 'status-retired',
-      disposed: 'status-disposed',
-    };
-    const baseRows = [
-      ['ID', asset.id],
-      ['자산태그', asset.asset_tag],
-      ['자산명', asset.name],
-      ['자산유형', assetTypeLabelMap[asset.asset_type] || asset.asset_type],
-      ['상태', statusLabelMap[asset.status] || asset.status],
-      ['카테고리', refName(refs.categories, asset.category_id)],
-      ['벤더', refName(refs.vendors, asset.vendor_id)],
-      ['위치', refName(refs.locations, asset.location_id)],
-    ];
-    const techRows = [
-      ['시리얼번호', asset.serial_number || '-'],
-      ['모델번호', asset.model_number || '-'],
-      ['라이선스/플랜', asset.license_plan || '-'],
-      ['갱신주기', asset.renewal_cycle || '-'],
-    ];
-    const lifeRows = [
-      ['구매일', formatDateKR(asset.purchase_date)],
-      ['구매금액', formatNumberKR(asset.purchase_cost)],
-      ['보증만료일', formatDateKR(asset.warranty_expiry)],
-      ['계약시작일', formatDateKR(asset.contract_start_date)],
-      ['계약종료일', formatDateKR(asset.contract_end_date)],
-      ['등록일시', formatDateTimeKR(asset.created_at)],
-    ];
-    const rowHtml = (rows) =>
-      rows.map(([k, v]) => `<div class="detail-item"><div class="detail-label">${k}</div><div class="detail-value">${v}</div></div>`).join('');
-
-    detailBody.innerHTML = `
-      <section class="report-head">
-        <div class="report-title-row">
-          <h4 class="report-title">${asset.name}</h4>
-          <span class="status-chip ${statusClassMap[asset.status] || ''}">${statusLabelMap[asset.status] || asset.status}</span>
-        </div>
-        <div class="report-meta">
-          <article class="meta-card"><div class="meta-label">자산태그</div><div class="meta-value">${asset.asset_tag}</div></article>
-          <article class="meta-card"><div class="meta-label">유형</div><div class="meta-value">${assetTypeLabelMap[asset.asset_type] || asset.asset_type}</div></article>
-          <article class="meta-card"><div class="meta-label">카테고리</div><div class="meta-value">${refName(refs.categories, asset.category_id)}</div></article>
-          <article class="meta-card"><div class="meta-label">위치</div><div class="meta-value">${refName(refs.locations, asset.location_id)}</div></article>
-        </div>
-      </section>
-      <div class="report-scroll">
-        <div class="report-columns">
-          <div class="report-col">
-            <section class="report-section">
-              <h4>기본 정보</h4>
-              <div class="section-body">${rowHtml(baseRows)}</div>
-            </section>
-            <section class="report-section">
-              <h4>기술/라이선스 정보</h4>
-              <div class="section-body">${rowHtml(techRows)}</div>
-            </section>
-          </div>
-          <div class="report-col">
-            <section class="report-section">
-              <h4>수명주기 정보</h4>
-              <div class="section-body">${rowHtml(lifeRows)}</div>
-            </section>
-            <section class="report-section">
-              <h4>메모</h4>
-              <div class="section-body"><div class="detail-value">${asset.notes || '-'}</div></div>
-            </section>
-          </div>
+  const ensureRiskWeightModal = () => {
+    let modal = document.getElementById('dashboardRiskWeightModal');
+    if (modal) return modal;
+    modal = document.createElement('div');
+    modal.id = 'dashboardRiskWeightModal';
+    modal.className = 'modal hidden';
+    modal.innerHTML = `
+      <div class="modal-backdrop" data-close-risk-weight="1"></div>
+      <div class="modal-dialog user-modal">
+        <button type="button" class="modal-close-x" data-close-risk-weight="1" aria-label="닫기">✕</button>
+        <h3>리스크 가중치 설정</h3>
+        <form id="dashboardRiskWeightForm" class="grid-form">
+          <div class="field-with-label"><label class="field-label">계약종료 경과</label><input type="number" min="0" max="100" step="1" name="contract_overdue" /></div>
+          <div class="field-with-label"><label class="field-label">계약종료 30일 이내</label><input type="number" min="0" max="100" step="1" name="contract_due_30d" /></div>
+          <div class="field-with-label"><label class="field-label">EOS 경과</label><input type="number" min="0" max="100" step="1" name="eos_overdue" /></div>
+          <div class="field-with-label"><label class="field-label">EOS 30일 이내</label><input type="number" min="0" max="100" step="1" name="eos_due_30d" /></div>
+          <div class="field-with-label"><label class="field-label">위치 미입력</label><input type="number" min="0" max="100" step="1" name="missing_location" /></div>
+          <div class="field-with-label"><label class="field-label">업무그룹 미입력</label><input type="number" min="0" max="100" step="1" name="missing_work_group" /></div>
+          <div class="field-with-label"><label class="field-label">시리얼 미입력</label><input type="number" min="0" max="100" step="1" name="missing_serial" /></div>
+          <div class="field-with-label"><label class="field-label">모델 미입력</label><input type="number" min="0" max="100" step="1" name="missing_model" /></div>
+          <div class="field-with-label"><label class="field-label">자산소유 미입력</label><input type="number" min="0" max="100" step="1" name="missing_ownership" /></div>
+          <div class="field-with-label"><label class="field-label">도입 5년 이상</label><input type="number" min="0" max="100" step="1" name="age_over_5y" /></div>
+          <div class="field-with-label"><label class="field-label">퇴역/폐기 감점</label><input type="number" min="0" max="100" step="1" name="retired_discount" /></div>
+        </form>
+        <div class="modal-actions">
+          <button class="ghost" type="button" id="dashboardRiskWeightCancelBtn">닫기</button>
+          <button type="submit" form="dashboardRiskWeightForm">저장</button>
         </div>
       </div>
     `;
+    document.body.appendChild(modal);
+    const close = () => modal.classList.add('hidden');
+    modal.addEventListener('click', (event) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.dataset.closeRiskWeight === '1') close();
+    });
+    modal.querySelector('#dashboardRiskWeightCancelBtn')?.addEventListener('click', close);
+    modal.querySelector('#dashboardRiskWeightForm')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const fd = new FormData(form);
+      const payload = Object.fromEntries(
+        [
+          'contract_overdue',
+          'contract_due_30d',
+          'eos_overdue',
+          'eos_due_30d',
+          'missing_location',
+          'missing_work_group',
+          'missing_serial',
+          'missing_model',
+          'missing_ownership',
+          'age_over_5y',
+          'retired_discount',
+        ].map((key) => [key, Number(fd.get(key) || 0)])
+      );
+      try {
+        const saved = await api('/api/v1/dashboard/risk-weights', { method: 'PATCH', body: JSON.stringify(payload) });
+        dashboardState.riskWeights = { ...dashboardState.riskWeights, ...(saved || {}) };
+        showToast('리스크 가중치가 저장되었습니다');
+        close();
+        await refresh();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    });
+    return modal;
   };
 
-  const openDetailModal = async (assetId) => {
-    const asset = await api(`/api/v1/assets/${assetId}`);
-    detailState.asset = asset;
-    renderDetail(asset);
-    detailModal?.classList.remove('hidden');
+  const openRiskWeightModal = () => {
+    const modal = ensureRiskWeightModal();
+    const form = modal.querySelector('#dashboardRiskWeightForm');
+    if (!form) return;
+    Object.entries(dashboardState.riskWeights || {}).forEach(([key, value]) => {
+      if (form.elements[key]) form.elements[key].value = String(value ?? 0);
+    });
+    modal.classList.remove('hidden');
   };
 
-  detailModal?.addEventListener('click', (event) => {
-    const target = event.target;
-    if (target instanceof HTMLElement && target.dataset.closeDetail === '1') closeDetailModal();
-  });
-  detailCloseBtn?.addEventListener('click', closeDetailModal);
-  detailPrintBtn?.addEventListener('click', () => {
-    if (!detailState.asset) return;
-    const rows = detailBody?.innerHTML || '';
-    const printWin = window.open('', '_blank', 'width=900,height=700');
-    if (!printWin) return;
-    printWin.document.write(`
-      <!doctype html>
-      <html lang="ko">
-      <head><meta charset="utf-8"><title>자산 상세정보</title>
-      <style>
-        body{font-family:Arial,sans-serif;padding:20px;color:#1a1f26}
-        h1{font-size:20px;margin:0 0 14px}
-        .report-head{border:1px solid #d6e2f1;border-radius:10px;padding:12px;background:#f6f9ff;margin-bottom:10px}
-        .report-title-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
-        .report-title{margin:0;font-size:18px}
-        .status-chip{display:inline-flex;border:1px solid #9dbde3;background:#e5f1ff;color:#123f6d;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700}
-        .report-meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:8px}
-        .meta-card{border:1px solid #d7e3f2;border-radius:8px;background:#fff;padding:8px}
-        .meta-label{font-size:11px;color:#64758a}
-        .meta-value{font-weight:700;margin-top:3px}
-        .report-section{border:1px solid #d7e3f2;border-radius:10px;overflow:hidden;margin-bottom:8px}
-        .report-section h4{margin:0;padding:8px 10px;background:#f4f8ff;border-bottom:1px solid #dfe8f4;font-size:13px}
-        .section-body{padding:10px}
-        .report-sections{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-        .detail-item{display:grid;grid-template-columns:120px 1fr;gap:10px;border-bottom:1px solid #ebeff5;padding:7px 0}
-        .detail-label{color:#66798f;font-size:12px}
-        .detail-value{font-weight:600}
-      </style></head>
-      <body><h1>자산 상세정보</h1><div>${rows}</div></body></html>
-    `);
-    printWin.document.close();
-    printWin.focus();
-    printWin.print();
-  });
+  const renderRiskMetrics = (monitor) => {
+    const riskMetrics = monitor?.risk_metrics || {};
+    const riskRows = [
+      ['지연 일정 자산/라이선스', `${formatNumberKR(riskMetrics.overdue_due_items || 0)}건`],
+      ['30일 이내 만료/종료', `${formatNumberKR(riskMetrics.due_in_30_days || 0)}건`],
+      ['31~60일 예정 일정', `${formatNumberKR(riskMetrics.due_after_30_days || 0)}건`],
+      ['핵심필드 누락(위치/업무그룹/시리얼)', `${formatNumberKR(riskMetrics.missing_critical || 0)}건`],
+      ['노후자산(도입 5년 이상)', `${formatNumberKR(riskMetrics.stale_assets || 0)}건`],
+      ['자산소유 정보 미입력', `${formatNumberKR(riskMetrics.missing_ownership || 0)}건`],
+      ['위치 편중도(최대)', `${formatNumberKR(riskMetrics.location_concentration_pct || 0)}%`],
+      ['리스크 노출도', `${formatNumberKR(riskMetrics.exposure_pct || 0)}%`],
+    ];
+    if (riskMetricListEl) {
+      riskMetricListEl.innerHTML = riskRows
+        .map(
+          ([k, v]) => `
+            <li class="metric-item">
+              <div class="metric-head">
+                <span class="metric-label">${escapeHtml(k)}</span>
+                <span class="metric-value">${escapeHtml(v)}</span>
+              </div>
+            </li>
+          `
+        )
+        .join('');
+    }
+
+    const risky = Array.isArray(monitor?.risky_assets) ? monitor.risky_assets : [];
+    if (!riskAssetBodyEl) return;
+    if (!risky.length) {
+      riskAssetBodyEl.innerHTML = '<tr><td colspan="5" class="page-sub">고위험 자산이 없습니다.</td></tr>';
+      return;
+    }
+    riskAssetBodyEl.innerHTML = risky
+      .map(
+        (row) => `
+          <tr class="${row.score >= 60 ? 'row-danger' : row.score >= 35 ? 'row-warn' : ''}">
+            <td><strong>${formatNumberKR(row.score)}</strong></td>
+            <td>${escapeHtml(row.name)}</td>
+            <td><code>${escapeHtml(row.asset_tag || '-')}</code></td>
+            <td>${escapeHtml(row.status)}</td>
+            <td>${escapeHtml(row.reason)}</td>
+          </tr>
+        `
+      )
+      .join('');
+  };
+
+  const renderRecent = (monitor) => {
+    const list = Array.isArray(monitor?.recent_assets) ? monitor.recent_assets : [];
+    if (!recentBody) return;
+    if (!list.length) {
+      recentBody.innerHTML = '<tr><td colspan="6" class="page-sub">최근 등록 데이터가 없습니다.</td></tr>';
+      return;
+    }
+    recentBody.innerHTML = list
+      .map((a) => {
+        const fixedAssetNo = a.fixed_asset_number || '-';
+        return `
+          <tr>
+            <td><code>${escapeHtml(fixedAssetNo)}</code></td>
+            <td><code>${escapeHtml(a.asset_tag || '-')}</code></td>
+            <td>${escapeHtml(a.name || '-')}</td>
+            <td>${escapeHtml(assetTypeLabelMap[a.asset_type] || a.asset_type || '-')}</td>
+            <td>${escapeHtml(statusLabelMap[a.status] || a.status || '-')}</td>
+            <td>${escapeHtml(formatDateTimeKR(a.created_at))}</td>
+          </tr>
+        `;
+      })
+      .join('');
+  };
 
   const refresh = async () => {
     try {
-      const [categories, vendors, locations, stockTypes, assetTypes, assetStatuses, renewalCycles, assets] = await Promise.all([
-        api('/api/v1/categories'),
-        api('/api/v1/vendors'),
-        api('/api/v1/locations'),
-        api('/api/v1/stock-types'),
-        api('/api/v1/asset-types'),
-        api('/api/v1/asset-statuses'),
-        api('/api/v1/renewal-cycles'),
-        api(`/api/v1/assets?${queryString()}`),
+      const [monitor, riskWeights] = await Promise.all([
+        api('/api/v1/dashboard/monitor'),
+        api('/api/v1/dashboard/risk-weights').catch(() => dashboardState.riskWeights),
       ]);
-      refs = { categories, vendors, locations, stockTypes, assetTypes, assetStatuses, renewalCycles };
-      setSelectOptions(categoryFilter, categories, '전체 카테고리');
-      setSelectOptions(vendorFilter, vendors, '전체 벤더');
-      setSelectOptions(locationFilter, locations, '전체 위치');
-      setSelectOptions(stockTypeFilter, stockTypes, '전체 재고형태');
-      setCodeOptions(typeFilter, assetTypes, '전체 자산유형', (item) => item.description || item.name);
-      setCodeOptions(statusFilter, assetStatuses, '전체 상태', (item) => item.description || statusLabelMap[item.name] || item.name);
-      render(assets);
+      dashboardState.monitor = monitor;
+      dashboardState.riskWeights = { ...dashboardState.riskWeights, ...(riskWeights || {}) };
+      renderKpis(monitor.summary, monitor);
+      renderStatusMix(monitor.status_distribution, Number(monitor.summary.total_assets || 0));
+      renderMetricList(statusDistListEl, monitor.status_distribution);
+      renderAssetTypeDistribution(monitor);
+      renderMetricList(topCategoryListEl, monitor.top_categories, '카테고리 데이터 없음');
+      renderMetricList(topLocationListEl, monitor.top_locations, '위치 데이터 없음');
+      renderMonthlyTrend(monitor.monthly_registrations);
+      renderDueSoon(monitor.due_soon, monitor.risk_metrics);
+      renderComputedInsights(monitor);
+      renderModernSummary(monitor.summary, monitor);
+      renderRiskMetrics(monitor);
+      renderRecent(monitor);
     } catch (e) {
       showToast(e.message, true);
     }
   };
 
-  document.getElementById('refreshAssetsBtn')?.addEventListener('click', refresh);
-  [typeFilter, statusFilter, categoryFilter, vendorFilter, locationFilter, stockTypeFilter, sortBy, sortOrder]
-    .forEach((el) => el?.addEventListener('change', refresh));
-  searchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      refresh();
-    }
+  assetTypeIncludeZeroChk?.addEventListener('change', () => {
+    if (!dashboardState.monitor) return;
+    renderAssetTypeDistribution(dashboardState.monitor);
   });
-
-  exportBtn?.addEventListener('click', (e) => {
-    e.preventDefault();
-    window.location.href = `/api/v1/assets/export-excel?${queryString()}`;
-  });
-
-  memoModal?.addEventListener('click', (event) => {
-    const target = event.target;
-    if (target instanceof HTMLElement && target.dataset.close === '1') closeMemoModal();
-  });
-  editModal?.addEventListener('click', (event) => {
-    const target = event.target;
-    if (target instanceof HTMLElement && target.dataset.closeEdit === '1') closeEditModal();
-  });
-  historyModal?.addEventListener('click', (event) => {
-    const target = event.target;
-    if (target instanceof HTMLElement && target.dataset.closeHistory === '1') closeHistoryModal();
-  });
-  memoCancelBtn?.addEventListener('click', closeMemoModal);
-  editCancelBtn?.addEventListener('click', closeEditModal);
-  historyCloseBtn?.addEventListener('click', closeHistoryModal);
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && memoModal && !memoModal.classList.contains('hidden')) closeMemoModal();
-    if (event.key === 'Escape' && detailModal && !detailModal.classList.contains('hidden')) closeDetailModal();
-    if (event.key === 'Escape' && editModal && !editModal.classList.contains('hidden')) closeEditModal();
-    if (event.key === 'Escape' && historyModal && !historyModal.classList.contains('hidden')) closeHistoryModal();
-  });
-  memoForm?.addEventListener('submit', async (event) => {
+  dashboardViewSwitchEl?.addEventListener('click', (event) => {
+    const rawTarget = event.target;
+    const button =
+      rawTarget instanceof Element
+        ? rawTarget.closest('button[data-dashboard-view]')
+        : rawTarget instanceof Node
+          ? rawTarget.parentElement?.closest('button[data-dashboard-view]')
+          : null;
+    if (!(button instanceof HTMLButtonElement)) return;
     event.preventDefault();
-    if (!memoState.assetId || !memoInput) return;
-    try {
-      await api(`/api/v1/assets/${memoState.assetId}/memo`, { method: 'PATCH', body: JSON.stringify({ notes: memoInput.value }) });
-      closeMemoModal();
-      showToast('메모가 저장되었습니다');
-      await refresh();
-    } catch (err) {
-      showToast(err.message, true);
-    }
+    const nextView = String(button.dataset.dashboardView || 'all').trim() || 'all';
+    applyDashboardView(nextView);
   });
-  editForm?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (!editState.assetId) return;
-    try {
-      const fd = new FormData(editForm);
-      const payload = {
-        asset_tag: fd.get('asset_tag'),
-        name: fd.get('name'),
-        asset_type: toNullable(fd.get('asset_type')),
-        status: toNullable(fd.get('status')),
-        category_id: toNullableNumber(fd.get('category_id')),
-        vendor_id: toNullableNumber(fd.get('vendor_id')),
-        location_id: toNullableNumber(fd.get('location_id')),
-        stock_type_id: toNullableNumber(fd.get('stock_type_id')),
-        serial_number: toNullable(fd.get('serial_number')),
-        model_number: toNullable(fd.get('model_number')),
-        license_plan: toNullable(fd.get('license_plan')),
-        renewal_cycle: toNullable(fd.get('renewal_cycle')),
-        purchase_date: toNullable(fd.get('purchase_date')),
-        purchase_cost: toNullableNumber(fd.get('purchase_cost')),
-        warranty_expiry: toNullable(fd.get('warranty_expiry')),
-        contract_start_date: toNullable(fd.get('contract_start_date')),
-        contract_end_date: toNullable(fd.get('contract_end_date')),
-        notes: toNullable(fd.get('notes')),
-      };
-      await api(`/api/v1/assets/${editState.assetId}`, { method: 'PATCH', body: JSON.stringify(payload) });
-      closeEditModal();
-      showToast('자산 정보가 수정되었습니다');
-      await refresh();
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
+  riskWeightBtn?.addEventListener('click', openRiskWeightModal);
 
-  bodyEl.addEventListener('click', async (e) => {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    const button = target.closest('button');
-    if (button instanceof HTMLButtonElement) {
-      const id = button.dataset.id;
-      const action = button.dataset.action;
-      if (!id || !action) return;
-      try {
-        if (action === 'memo') {
-          memoState.assetId = id;
-          if (memoInput) memoInput.value = decodeURIComponent(button.dataset.notes || '');
-          memoModal?.classList.remove('hidden');
-          memoInput?.focus();
-        } else if (action === 'edit') {
-          const asset = await api(`/api/v1/assets/${id}`);
-          fillEditForm(asset);
-          editModal?.classList.remove('hidden');
-        } else if (action === 'history') {
-          const history = await api(`/api/v1/assets/${id}/history`);
-          if (!historyBody) return;
-          historyBody.innerHTML = history
-            .map((row) => {
-              const details = Object.values(row.changes || {})
-                .map((change) => `${change.label}: ${change.from ?? '-'} → ${change.to ?? '-'}`)
-                .join('<br/>');
-              return `<tr>
-                <td>${formatDateTimeKR(row.changed_at)}</td>
-                <td>${row.changed_summary || '-'}</td>
-                <td>${details || '-'}</td>
-              </tr>`;
-            })
-            .join('');
-          if (!history.length) {
-            historyBody.innerHTML = '<tr><td colspan="3" class="page-sub">변경 이력이 없습니다.</td></tr>';
-          }
-          historyModal?.classList.remove('hidden');
-        }
-      } catch (err) {
-        showToast(err.message, true);
-      }
-      return;
-    }
-    const row = target.closest('tr[data-asset-id]');
-    if (!row) return;
-    const assetId = row.getAttribute('data-asset-id');
-    if (!assetId) return;
-    try {
-      await openDetailModal(assetId);
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
+  refreshBtn?.addEventListener('click', refresh);
+  applyDashboardView('all');
   refresh();
-}
-
-function initExcelPage() {
-  const form = document.getElementById('excelImportForm');
-  const fileInput = document.getElementById('excelFileInput');
-  const dropzone = document.getElementById('excelDropzone');
-  const selectedFileEl = document.getElementById('excelSelectedFile');
-  if (!form || !fileInput || !dropzone) return;
-
-  let selectedFile = null;
-
-  const updateSelectedFileLabel = (file) => {
-    if (!selectedFileEl) return;
-    selectedFileEl.textContent = file ? `선택된 파일: ${file.name}` : '선택된 파일 없음';
-  };
-
-  const acceptFile = (file) => {
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.xlsx')) {
-      showToast('xlsx 파일만 업로드할 수 있습니다.', true);
-      return;
-    }
-    selectedFile = file;
-    updateSelectedFileLabel(file);
-  };
-
-  const preventDefaults = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-  };
-
-  ['dragenter', 'dragover', 'dragleave', 'drop'].forEach((eventName) => {
-    dropzone.addEventListener(eventName, preventDefaults);
-  });
-
-  dropzone.addEventListener('click', () => fileInput.click());
-  dropzone.addEventListener('dragenter', () => {
-    dropzone.classList.add('dragover');
-  });
-  dropzone.addEventListener('dragover', () => {
-    dropzone.classList.add('dragover');
-  });
-  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
-  dropzone.addEventListener('drop', (event) => {
-    dropzone.classList.remove('dragover');
-    const file = event.dataTransfer?.files?.[0];
-    acceptFile(file);
-  });
-
-  fileInput.addEventListener('change', () => {
-    const file = fileInput.files?.[0] || null;
-    acceptFile(file);
-  });
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const file = selectedFile || fileInput.files?.[0];
-    if (!file) return showToast('업로드할 파일을 선택하세요.', true);
-    const fd = new FormData();
-    fd.append('file', file);
-    try {
-      const result = await api('/api/v1/assets/import-excel', { method: 'POST', body: fd });
-      showToast(`완료: ${result.imported_count}건 등록, ${result.skipped_count}건 건너뜀`);
-      form.reset();
-      selectedFile = null;
-      updateSelectedFileLabel(null);
-    } catch (e) {
-      showToast(e.message, true);
-    }
-  });
 }
 
 function initLicenseExcelPage() {
@@ -1931,11 +1495,11 @@ function initLicenseListPage() {
       .map((l) => {
         const available = Math.max(0, Number(l.seats_total || 0) - Number(l.seats_used || 0));
         const encodedNotes = encodeURIComponent(l.notes || '');
-        const memoBtn = `<button class="ghost memo-btn ${l.notes ? 'has-note' : ''}" data-action="memo" data-id="${l.id}" data-notes="${encodedNotes}">📝 메모</button>`;
+        const memoBtn = `<button class="ghost memo-btn icon-action-btn ${l.notes ? 'has-note' : ''}" data-action="memo" data-id="${l.id}" data-notes="${encodedNotes}" title="메모" aria-label="메모">📝</button>`;
         const actionBtns = `
           <div class="ref-actions">
-            <button class="ghost" data-action="edit" data-id="${l.id}">✏️ 수정</button>
-            <button class="ghost" data-action="history" data-id="${l.id}">🕘 이력</button>
+            <button class="ghost icon-action-btn" data-action="edit" data-id="${l.id}" title="수정" aria-label="수정">✏️</button>
+            <button class="ghost icon-action-btn" data-action="history" data-id="${l.id}" title="이력" aria-label="이력">🕘</button>
           </div>`;
         return `
           <tr class="asset-row-clickable" data-license-id="${l.id}">
@@ -1982,15 +1546,26 @@ function initLicenseListPage() {
         } else if (action === 'history') {
           const history = await api(`/api/v1/licenses/${id}/history`);
           if (!historyBody) return;
+          const eventTypeLabelMap = {
+            create: '등록',
+            update: '수정',
+            memo_update: '메모',
+          };
           historyBody.innerHTML = history
             .map((row) => {
+              const summaryMeta = [eventTypeLabelMap[row.event_type] || row.event_type || '', row.changed_by || '']
+                .filter(Boolean)
+                .join(' · ');
               const details = Object.values(row.changes || {})
                 .map((change) => `${change.label}: ${change.from ?? '-'} → ${change.to ?? '-'}`)
                 .join('<br/>');
+              const detailLines = [];
+              if (row.comment) detailLines.push(`메모: ${row.comment}`);
+              if (details) detailLines.push(details);
               return `<tr>
                 <td>${formatDateTimeKR(row.changed_at)}</td>
-                <td>${row.changed_summary || '-'}</td>
-                <td>${details || '-'}</td>
+                <td>${summaryMeta ? `${row.changed_summary || '-'} (${summaryMeta})` : row.changed_summary || '-'}</td>
+                <td>${detailLines.join('<br/>') || '-'}</td>
               </tr>`;
             })
             .join('');
@@ -2145,19 +1720,3 @@ function initLicenseListPage() {
   refreshBtn?.addEventListener('click', refresh);
   refresh();
 }
-
-async function bootstrap() {
-  setActiveMenu();
-  await mountAuthSection();
-  const page = document.body.dataset.page;
-  if (page === 'dashboard') initDashboard();
-  if (page === 'reference') initReferencePage();
-  if (page === 'asset-create') initAssetCreatePage();
-  if (page === 'asset-list') initAssetListPage();
-  if (page === 'excel') initExcelPage();
-  if (page === 'license-excel') initLicenseExcelPage();
-  if (page === 'license-create') initLicenseCreatePage();
-  if (page === 'license-list') initLicenseListPage();
-}
-
-bootstrap();

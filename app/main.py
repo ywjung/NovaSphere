@@ -1,17 +1,24 @@
 import base64
+import binascii
 import hashlib
 import hmac
 import json
 import os
+import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
+from zipfile import BadZipFile
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -32,15 +39,67 @@ OPENAPI_TAGS = [
     {"name": "Dashboard", "description": "대시보드 지표/모니터링"},
 ]
 
+REFERENCE_TAB_DEFAULT_LABELS = {
+    "asset-type": "자산 유형",
+    "asset-status": "상태",
+    "license-status": "라이선스 상태",
+    "renewal-cycle": "갱신주기",
+    "category": "카테고리",
+    "vendor": "벤더",
+    "location": "위치",
+    "work-group": "업무그룹",
+    "stock-type": "재고 형태",
+}
+REFERENCE_TAB_ORDER_SETTING_KEY = "reference_tab_order"
+REFERENCE_TAB_HIDDEN_SETTING_KEY = "reference_tab_hidden"
+REFERENCE_GROUP_ORDER_SETTING_KEY = "reference_group_order"
+DASHBOARD_RISK_WEIGHTS_SETTING_KEY = "dashboard_risk_weights"
+DEFAULT_DASHBOARD_RISK_WEIGHTS = {
+    "contract_overdue": 40,
+    "contract_due_30d": 28,
+    "eos_overdue": 35,
+    "eos_due_30d": 22,
+    "missing_location": 12,
+    "missing_work_group": 12,
+    "missing_serial": 10,
+    "missing_model": 6,
+    "missing_ownership": 10,
+    "age_over_5y": 14,
+    "retired_discount": 8,
+}
 
-app = FastAPI(title=settings.app_name, openapi_tags=OPENAPI_TAGS)
+
+@asynccontextmanager
+async def app_lifespan(_: FastAPI):
+    _enforce_production_security_defaults()
+    Base.metadata.create_all(bind=engine)
+    ensure_schema_updates()
+    with Session(bind=engine) as db:
+        crud.sync_asset_normalized_fields(db)
+    if settings.seed_references_on_startup:
+        ensure_default_references()
+    with Session(bind=engine) as db:
+        crud.ensure_default_asset_field_definitions(db)
+    _ensure_default_admin_user()
+    yield
+
+
+app = FastAPI(title=settings.app_name, openapi_tags=OPENAPI_TAGS, lifespan=app_lifespan)
 static_dir = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 SESSION_COOKIE_NAME = "itam_session"
+CSRF_COOKIE_NAME = "itam_csrf"
+CSRF_HEADER_NAME = "x-csrf-token"
 SESSION_TTL_SECONDS = max(1, settings.session_ttl_minutes) * 60
+MAX_UPLOAD_BYTES = max(1, settings.max_upload_size_mb) * 1024 * 1024
+LOGIN_MAX_ATTEMPTS = max(1, settings.login_max_attempts)
+LOGIN_ATTEMPT_WINDOW_SECONDS = max(1, settings.login_attempt_window_seconds)
+LOGIN_LOCKOUT_SECONDS = max(1, settings.login_lockout_seconds)
 WRITER_ROLES = {"admin", "asset_manager"}
 WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 WRITE_PATH_EXCEPTIONS = {"/api/v1/auth/touch", "/api/v1/auth/change-password"}
+_LOGIN_ATTEMPT_LOCK = threading.Lock()
+_LOGIN_ATTEMPT_STATE: dict[str, dict[str, float]] = {}
 
 
 def _b64url_encode(value: bytes) -> str:
@@ -65,14 +124,14 @@ def _verify_password(raw_password: str, password_hash: str) -> bool:
     try:
         salt = _b64url_decode(salt_encoded)
         expected = _b64url_decode(digest_encoded)
-    except Exception:  # noqa: BLE001
+    except (ValueError, binascii.Error):
         return False
     digest = hashlib.pbkdf2_hmac("sha256", raw_password.encode("utf-8"), salt, 120000)
     return hmac.compare_digest(digest, expected)
 
 
-def _create_session_token(username: str) -> str:
-    payload = {"u": username, "exp": int(time.time()) + SESSION_TTL_SECONDS}
+def _create_session_token(username: str, csrf_token: str) -> str:
+    payload = {"u": username, "exp": int(time.time()) + SESSION_TTL_SECONDS, "c": csrf_token}
     payload_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     signature = hmac.new(settings.auth_secret_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
     return f"{_b64url_encode(payload_bytes)}.{_b64url_encode(signature)}"
@@ -85,28 +144,83 @@ def _verify_session_token(token: str | None) -> dict | None:
     try:
         payload_bytes = _b64url_decode(payload_encoded)
         signature = _b64url_decode(signature_encoded)
-    except Exception:  # noqa: BLE001
+    except (ValueError, binascii.Error):
         return None
     expected = hmac.new(settings.auth_secret_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
     if not hmac.compare_digest(signature, expected):
         return None
     try:
         payload = json.loads(payload_bytes.decode("utf-8"))
-    except Exception:  # noqa: BLE001
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    csrf_token = payload.get("c")
+    if csrf_token is not None and (not isinstance(csrf_token, str) or not csrf_token.strip()):
         return None
     if int(payload.get("exp", 0)) < int(time.time()):
         return None
     return payload
 
 
+def _create_asset_import_preview_token(file_bytes: bytes, replace_existing: bool, sheet_name: str | None, username: str) -> str:
+    payload = {
+        "kind": "asset_excel_preview",
+        "exp": int(time.time()) + 600,
+        "file_sha256": hashlib.sha256(file_bytes).hexdigest(),
+        "replace_existing": bool(replace_existing),
+        "sheet_name": (sheet_name or "").strip() or None,
+        "username": str(username or "").strip(),
+    }
+    payload_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    signature = hmac.new(settings.auth_secret_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
+    return f"{_b64url_encode(payload_bytes)}.{_b64url_encode(signature)}"
+
+
+def _verify_asset_import_preview_token(token: str | None) -> dict | None:
+    if not token or "." not in token:
+        return None
+    payload_encoded, signature_encoded = token.split(".", 1)
+    try:
+        payload_bytes = _b64url_decode(payload_encoded)
+        signature = _b64url_decode(signature_encoded)
+    except (ValueError, binascii.Error):
+        return None
+    expected = hmac.new(settings.auth_secret_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
+    if not hmac.compare_digest(signature, expected):
+        return None
+    try:
+        payload = json.loads(payload_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if payload.get("kind") != "asset_excel_preview":
+        return None
+    if int(payload.get("exp", 0)) < int(time.time()):
+        return None
+    return payload
+
+
+def _is_https_request(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    return request.url.scheme == "https" or forwarded_proto == "https"
+
+
 def _set_session_cookie(response: Response, request: Request, username: str):
-    token = _create_session_token(username)
-    secure_cookie = settings.app_env == "production" and request.url.scheme == "https"
+    csrf_token = _b64url_encode(os.urandom(24))
+    token = _create_session_token(username, csrf_token)
+    secure_cookie = settings.force_secure_cookies or (settings.app_env == "production" and _is_https_request(request))
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=token,
         max_age=SESSION_TTL_SECONDS,
         httponly=True,
+        samesite="lax",
+        secure=secure_cookie,
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=False,
         samesite="lax",
         secure=secure_cookie,
         path="/",
@@ -151,6 +265,139 @@ def _session_payload_or_401(request: Request) -> dict:
     return payload
 
 
+def _validate_csrf(request: Request) -> bool:
+    payload = _verify_session_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if not payload:
+        return False
+    session_csrf = str(payload.get("c") or "").strip()
+    if not session_csrf:
+        # Allow legacy sessions issued before CSRF binding rollout.
+        return True
+    cookie_csrf = str(request.cookies.get(CSRF_COOKIE_NAME) or "").strip()
+    header_csrf = str(request.headers.get(CSRF_HEADER_NAME) or "").strip()
+    if not cookie_csrf or not header_csrf:
+        return False
+    return hmac.compare_digest(cookie_csrf, header_csrf) and hmac.compare_digest(session_csrf, cookie_csrf)
+
+
+def _request_origin(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower() or request.url.scheme
+    host = request.headers.get("x-forwarded-host", "").split(",", 1)[0].strip() or request.headers.get("host", "")
+    if not host:
+        host = request.url.netloc
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _origin_from_referer(referer: str | None) -> str:
+    raw = str(referer or "").strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc}".rstrip("/")
+
+
+def _validate_same_origin(request: Request) -> bool:
+    expected = _request_origin(request)
+    origin = str(request.headers.get("origin") or "").strip().rstrip("/")
+    referer_origin = _origin_from_referer(request.headers.get("referer"))
+    if origin:
+        return hmac.compare_digest(origin.lower(), expected.lower())
+    if referer_origin:
+        return hmac.compare_digest(referer_origin.lower(), expected.lower())
+    return False
+
+
+def _request_id(request: Request) -> str | None:
+    value = str(request.headers.get("x-request-id") or "").strip()
+    return value or None
+
+
+def _validate_upload_payload(payload: bytes):
+    if not payload:
+        raise HTTPException(status_code=400, detail="업로드 파일이 비어 있습니다.")
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"업로드 파일 용량이 제한을 초과했습니다. 최대 {settings.max_upload_size_mb}MB까지 가능합니다.",
+        )
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    if forwarded:
+        return forwarded
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _login_attempt_key(request: Request, username: str) -> str:
+    return f"{_client_ip(request)}|{username.strip().lower()[:120]}"
+
+
+def _is_login_locked(key: str) -> tuple[bool, int]:
+    now = time.time()
+    with _LOGIN_ATTEMPT_LOCK:
+        state = _LOGIN_ATTEMPT_STATE.get(key)
+        if not state:
+            return False, 0
+        locked_until = float(state.get("locked_until", 0))
+        if locked_until > now:
+            return True, int(max(1, locked_until - now))
+        first_failed_at = float(state.get("first_failed_at", 0))
+        if first_failed_at and now - first_failed_at > LOGIN_ATTEMPT_WINDOW_SECONDS:
+            _LOGIN_ATTEMPT_STATE.pop(key, None)
+    return False, 0
+
+
+def _register_login_failure(key: str):
+    now = time.time()
+    with _LOGIN_ATTEMPT_LOCK:
+        state = _LOGIN_ATTEMPT_STATE.get(key)
+        if not state or now - float(state.get("first_failed_at", 0)) > LOGIN_ATTEMPT_WINDOW_SECONDS:
+            state = {"count": 1, "first_failed_at": now, "locked_until": 0}
+        else:
+            state["count"] = float(state.get("count", 0)) + 1
+            state["first_failed_at"] = float(state.get("first_failed_at", now))
+        if state["count"] >= LOGIN_MAX_ATTEMPTS:
+            state["locked_until"] = now + LOGIN_LOCKOUT_SECONDS
+        _LOGIN_ATTEMPT_STATE[key] = state
+
+
+def _clear_login_failures(key: str):
+    with _LOGIN_ATTEMPT_LOCK:
+        _LOGIN_ATTEMPT_STATE.pop(key, None)
+
+
+def _apply_security_headers(request: Request, response: Response) -> Response:
+    if request.url.path.startswith("/api/v1"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        (
+            "default-src 'self'; "
+            "img-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' data: https://fonts.gstatic.com; "
+            "script-src 'self' 'unsafe-inline'; "
+            "object-src 'none'; "
+            "base-uri 'self'; "
+            "frame-ancestors 'none'"
+        ),
+    )
+    if _is_https_request(request):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> models.AppUser:
     payload = _session_payload_or_401(request)
     user = _find_active_user_by_username(db, payload.get("u"))
@@ -169,13 +416,6 @@ def _ensure_default_admin_user():
     with Session(bind=engine) as db:
         user = db.query(models.AppUser).filter(models.AppUser.username == settings.auth_username).first()
         if user:
-            if not user.display_name:
-                user.display_name = settings.auth_display_name
-            if user.role != "admin":
-                user.role = "admin"
-            if not user.is_active:
-                user.is_active = True
-            db.commit()
             return
         db.add(
             models.AppUser(
@@ -198,6 +438,198 @@ def _active_admin_count(db: Session) -> int:
     )
 
 
+def _reference_tab_setting_key(tab_key: str) -> str:
+    return f"reference_tab_label:{tab_key}"
+
+
+def _get_dashboard_risk_weights(db: Session) -> dict[str, int]:
+    row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == DASHBOARD_RISK_WEIGHTS_SETTING_KEY).first()
+    if not row or not str(row.setting_value or "").strip():
+        return dict(DEFAULT_DASHBOARD_RISK_WEIGHTS)
+    try:
+        parsed = json.loads(row.setting_value)
+    except json.JSONDecodeError:
+        return dict(DEFAULT_DASHBOARD_RISK_WEIGHTS)
+    merged = dict(DEFAULT_DASHBOARD_RISK_WEIGHTS)
+    if isinstance(parsed, dict):
+        for key in merged:
+            try:
+                value = int(parsed.get(key, merged[key]))
+            except (TypeError, ValueError):
+                value = merged[key]
+            merged[key] = max(0, min(100, value))
+    return merged
+
+
+def _save_dashboard_risk_weights(db: Session, weights: dict[str, int]) -> dict[str, int]:
+    merged = dict(DEFAULT_DASHBOARD_RISK_WEIGHTS)
+    for key in merged:
+        value = int(weights.get(key, merged[key]))
+        merged[key] = max(0, min(100, value))
+    encoded = json.dumps(merged, ensure_ascii=False)
+    row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == DASHBOARD_RISK_WEIGHTS_SETTING_KEY).first()
+    if row:
+        row.setting_value = encoded
+    else:
+        db.add(models.AppSetting(setting_key=DASHBOARD_RISK_WEIGHTS_SETTING_KEY, setting_value=encoded))
+    db.commit()
+    return merged
+
+
+def _get_reference_tab_labels(db: Session) -> dict[str, str]:
+    labels = dict(REFERENCE_TAB_DEFAULT_LABELS)
+    rows = (
+        db.query(models.AppSetting.setting_key, models.AppSetting.setting_value)
+        .filter(models.AppSetting.setting_key.like("reference_tab_label:%"))
+        .all()
+    )
+    for setting_key, setting_value in rows:
+        tab_key = setting_key.split(":", 1)[1] if ":" in setting_key else ""
+        if tab_key in labels and setting_value.strip():
+            labels[tab_key] = setting_value.strip()
+    return labels
+
+
+def _get_reference_tab_order(db: Session) -> list[str]:
+    hidden_rows = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_HIDDEN_SETTING_KEY).first()
+    hidden: set[str] = set()
+    if hidden_rows and hidden_rows.setting_value.strip():
+        try:
+            parsed_hidden = json.loads(hidden_rows.setting_value)
+            if isinstance(parsed_hidden, list):
+                hidden = {str(item) for item in parsed_hidden if str(item) in REFERENCE_TAB_DEFAULT_LABELS}
+        except json.JSONDecodeError:
+            hidden = set()
+    default_order = [key for key in REFERENCE_TAB_DEFAULT_LABELS.keys() if key not in hidden]
+    row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_ORDER_SETTING_KEY).first()
+    if not row or not row.setting_value.strip():
+        return default_order
+    try:
+        parsed = json.loads(row.setting_value)
+    except json.JSONDecodeError:
+        return default_order
+    if not isinstance(parsed, list):
+        return default_order
+    filtered = [str(item) for item in parsed if str(item) in default_order]
+    for key in default_order:
+        if key not in filtered:
+            filtered.append(key)
+    return filtered
+
+
+def _reference_group_token_default(tab_key: str) -> str:
+    return f"default:{tab_key}"
+
+
+def _reference_group_token_custom(tab_id: int) -> str:
+    return f"custom:{tab_id}"
+
+
+def _get_reference_group_order(db: Session) -> list[str]:
+    default_order = _get_reference_tab_order(db)
+    custom_ids = [row[0] for row in db.query(models.CustomReferenceTab.id).order_by(models.CustomReferenceTab.sort_order.asc(), models.CustomReferenceTab.id.asc()).all()]
+    existing_tokens = [_reference_group_token_default(key) for key in default_order] + [
+        _reference_group_token_custom(tab_id) for tab_id in custom_ids
+    ]
+    row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_GROUP_ORDER_SETTING_KEY).first()
+    if not row or not row.setting_value.strip():
+        return existing_tokens
+    try:
+        parsed = json.loads(row.setting_value)
+    except json.JSONDecodeError:
+        return existing_tokens
+    if not isinstance(parsed, list):
+        return existing_tokens
+    incoming = [str(item) for item in parsed]
+    filtered = [token for token in incoming if token in existing_tokens]
+    for token in existing_tokens:
+        if token not in filtered:
+            filtered.append(token)
+    return filtered
+
+
+def _persist_reference_group_order(db: Session, order: list[str]) -> list[str]:
+    visible_default_order = _get_reference_tab_order(db)
+    visible_default_keys = set(visible_default_order)
+    custom_rows = db.query(models.CustomReferenceTab.id).order_by(models.CustomReferenceTab.sort_order.asc(), models.CustomReferenceTab.id.asc()).all()
+    custom_ids_in_db = [row[0] for row in custom_rows]
+    custom_id_set = set(custom_ids_in_db)
+    existing_tokens = [_reference_group_token_default(key) for key in visible_default_order] + [
+        _reference_group_token_custom(tab_id) for tab_id in custom_ids_in_db
+    ]
+    filtered = [token for token in order if token in existing_tokens]
+    for token in _get_reference_group_order(db):
+        if token in existing_tokens and token not in filtered:
+            filtered.append(token)
+    for token in existing_tokens:
+        if token not in filtered:
+            filtered.append(token)
+
+    row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_GROUP_ORDER_SETTING_KEY).first()
+    encoded = json.dumps(filtered, ensure_ascii=False)
+    if row:
+        row.setting_value = encoded
+    else:
+        db.add(models.AppSetting(setting_key=REFERENCE_GROUP_ORDER_SETTING_KEY, setting_value=encoded))
+
+    default_order = []
+    custom_ids = []
+    for token in filtered:
+        if token.startswith("default:"):
+            key = token.split(":", 1)[1]
+            if key in visible_default_keys and key not in default_order:
+                default_order.append(key)
+        elif token.startswith("custom:"):
+            raw_id = token.split(":", 1)[1]
+            if raw_id.isdigit():
+                tab_id = int(raw_id)
+                if tab_id in custom_id_set and tab_id not in custom_ids:
+                    custom_ids.append(tab_id)
+
+    hidden_rows = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_HIDDEN_SETTING_KEY).first()
+    hidden: set[str] = set()
+    if hidden_rows and hidden_rows.setting_value.strip():
+        try:
+            parsed_hidden = json.loads(hidden_rows.setting_value)
+            if isinstance(parsed_hidden, list):
+                hidden = {str(item) for item in parsed_hidden if str(item) in REFERENCE_TAB_DEFAULT_LABELS}
+        except json.JSONDecodeError:
+            hidden = set()
+    visible_keys = [key for key in REFERENCE_TAB_DEFAULT_LABELS.keys() if key not in hidden]
+    merged_default_order = [key for key in default_order if key in visible_keys]
+    for key in visible_keys:
+        if key not in merged_default_order:
+            merged_default_order.append(key)
+    tab_order_row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_ORDER_SETTING_KEY).first()
+    tab_order_encoded = json.dumps(merged_default_order, ensure_ascii=False)
+    if tab_order_row:
+        tab_order_row.setting_value = tab_order_encoded
+    else:
+        db.add(models.AppSetting(setting_key=REFERENCE_TAB_ORDER_SETTING_KEY, setting_value=tab_order_encoded))
+
+    if custom_ids:
+        for order_idx, tab_id in enumerate(custom_ids, start=1):
+            db.query(models.CustomReferenceTab).filter(models.CustomReferenceTab.id == tab_id).update(
+                {models.CustomReferenceTab.sort_order: order_idx}
+            )
+    db.commit()
+    return _get_reference_group_order(db)
+
+
+def _default_reference_tab_counts(db: Session) -> dict[str, int]:
+    return {
+        "asset-type": db.query(func.count(models.AssetTypeRef.id)).scalar() or 0,
+        "asset-status": db.query(func.count(models.AssetStatusRef.id)).scalar() or 0,
+        "license-status": db.query(func.count(models.LicenseStatusRef.id)).scalar() or 0,
+        "renewal-cycle": db.query(func.count(models.RenewalCycleRef.id)).scalar() or 0,
+        "category": db.query(func.count(models.Category.id)).scalar() or 0,
+        "vendor": db.query(func.count(models.Vendor.id)).scalar() or 0,
+        "location": db.query(func.count(models.Location.id)).scalar() or 0,
+        "work-group": db.query(func.count(models.WorkGroup.id)).scalar() or 0,
+        "stock-type": db.query(func.count(models.StockType.id)).scalar() or 0,
+    }
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
@@ -205,13 +637,36 @@ async def auth_middleware(request: Request, call_next):
     public_prefixes = ("/static/", "/docs", "/redoc", "/openapi.json")
 
     if path in public_paths or any(path.startswith(prefix) for prefix in public_prefixes):
-        return await call_next(request)
+        response = await call_next(request)
+        return _apply_security_headers(request, response)
 
     current_user = _get_authenticated_user(request)
     if (path.startswith("/app") or path.startswith("/api/v1")) and current_user is None:
         if path.startswith("/api/v1"):
-            return JSONResponse(status_code=401, content={"detail": "로그인이 필요합니다."})
-        return RedirectResponse(url="/login", status_code=303)
+            return _apply_security_headers(request, JSONResponse(status_code=401, content={"detail": "로그인이 필요합니다."}))
+        return _apply_security_headers(request, RedirectResponse(url="/login", status_code=303))
+
+    if (
+        path.startswith("/api/v1")
+        and request.method in WRITE_METHODS
+        and current_user is not None
+        and not _validate_same_origin(request)
+    ):
+        return _apply_security_headers(
+            request,
+            JSONResponse(status_code=403, content={"detail": "허용되지 않은 요청 출처입니다. 동일 출처에서 다시 시도해주세요."}),
+        )
+
+    if (
+        path.startswith("/api/v1")
+        and request.method in WRITE_METHODS
+        and current_user is not None
+        and not _validate_csrf(request)
+    ):
+        return _apply_security_headers(
+            request,
+            JSONResponse(status_code=403, content={"detail": "CSRF 검증에 실패했습니다. 새로고침 후 다시 시도해주세요."}),
+        )
 
     if (
         path.startswith("/api/v1")
@@ -220,14 +675,16 @@ async def auth_middleware(request: Request, call_next):
         and current_user is not None
         and current_user.role not in WRITER_ROLES
     ):
-        return JSONResponse(status_code=403, content={"detail": "쓰기 권한이 필요합니다."})
+        return _apply_security_headers(request, JSONResponse(status_code=403, content={"detail": "쓰기 권한이 필요합니다."}))
 
-    return await call_next(request)
+    response = await call_next(request)
+    return _apply_security_headers(request, response)
 
 SAMPLE_REFERENCE_DATA = {
     "categories": ["Laptop", "Desktop", "Server", "Network", "Mobile", "Software", "Subscription", "Security"],
     "vendors": ["Lenovo", "Dell", "HP", "Apple", "Microsoft", "Adobe", "Cisco", "Atlassian", "Google", "VMware"],
     "locations": ["서울 본사", "부산 지사", "대전 연구소", "광주 센터", "클라우드"],
+    "work_groups": ["S2B"],
     "stock_types": ["재고", "사용중", "수리중", "폐기 예정"],
     "asset_types": ["하드웨어", "소프트웨어", "서브스크립션", "기타"],
     "asset_statuses": ["재고", "할당됨", "유지보수", "퇴역", "폐기"],
@@ -242,14 +699,30 @@ def ensure_schema_updates():
     statements = [
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS asset_type VARCHAR(30) DEFAULT '하드웨어' NOT NULL",
         "ALTER TABLE assets ALTER COLUMN asset_type SET DEFAULT '하드웨어'",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS fixed_asset_number VARCHAR(120)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS asset_ownership VARCHAR(120)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS ownership_name VARCHAR(120)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS hostname VARCHAR(255)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS operating_ip VARCHAR(120)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS other_ip VARCHAR(255)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS manufacturer VARCHAR(150)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS maintenance_company VARCHAR(150)",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS license_plan VARCHAR(120)",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS contract_start_date DATE",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS contract_end_date DATE",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS renewal_cycle VARCHAR(30)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS asset_meta JSONB",
         "ALTER TABLE categories ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 1000 NOT NULL",
         "ALTER TABLE vendors ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 1000 NOT NULL",
         "ALTER TABLE locations ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 1000 NOT NULL",
+        "ALTER TABLE stock_types ADD COLUMN IF NOT EXISTS system_key VARCHAR(30)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS work_group_id INTEGER",
+        "ALTER TABLE work_groups ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 1000 NOT NULL",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS stock_type_id INTEGER",
+        "ALTER TABLE custom_reference_tabs ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 1000 NOT NULL",
+        "ALTER TABLE custom_reference_items ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 1000 NOT NULL",
+        "ALTER TABLE asset_status_refs ADD COLUMN IF NOT EXISTS system_key VARCHAR(30)",
+        "ALTER TABLE asset_status_refs ADD COLUMN IF NOT EXISTS badge_tone VARCHAR(20) DEFAULT 'default' NOT NULL",
         "ALTER TABLE assets ALTER COLUMN status TYPE VARCHAR(30) USING status::text",
         "ALTER TABLE assets ALTER COLUMN status SET DEFAULT '재고'",
         "ALTER TABLE software_licenses ALTER COLUMN status TYPE VARCHAR(50) USING status::text",
@@ -261,9 +734,35 @@ def ensure_schema_updates():
         "ALTER TABLE software_licenses ADD COLUMN IF NOT EXISTS contract_end_date DATE",
         "ALTER TABLE software_licenses ADD COLUMN IF NOT EXISTS notes TEXT",
         "ALTER TABLE license_status_refs ADD COLUMN IF NOT EXISTS badge_tone VARCHAR(20) DEFAULT 'info' NOT NULL",
+        "ALTER TABLE software_license_histories ADD COLUMN IF NOT EXISTS event_type VARCHAR(50) DEFAULT 'update' NOT NULL",
+        "ALTER TABLE software_license_histories ADD COLUMN IF NOT EXISTS changed_by VARCHAR(120)",
+        "ALTER TABLE software_license_histories ADD COLUMN IF NOT EXISTS source VARCHAR(255)",
+        "ALTER TABLE software_license_histories ADD COLUMN IF NOT EXISTS comment TEXT",
+        "ALTER TABLE software_license_histories ADD COLUMN IF NOT EXISTS request_id VARCHAR(120)",
+        "ALTER TABLE asset_histories ADD COLUMN IF NOT EXISTS event_type VARCHAR(50) DEFAULT 'update' NOT NULL",
+        "ALTER TABLE asset_histories ADD COLUMN IF NOT EXISTS changed_by VARCHAR(120)",
+        "ALTER TABLE asset_histories ADD COLUMN IF NOT EXISTS source VARCHAR(255)",
+        "ALTER TABLE asset_histories ADD COLUMN IF NOT EXISTS comment TEXT",
+        "ALTER TABLE asset_histories ADD COLUMN IF NOT EXISTS request_id VARCHAR(120)",
         "UPDATE categories SET sort_order = id WHERE sort_order = 1000",
         "UPDATE vendors SET sort_order = id WHERE sort_order = 1000",
         "UPDATE locations SET sort_order = id WHERE sort_order = 1000",
+        "UPDATE work_groups SET sort_order = id WHERE sort_order = 1000",
+        "UPDATE custom_reference_tabs SET sort_order = id WHERE sort_order = 1000",
+        "UPDATE custom_reference_items SET sort_order = id WHERE sort_order = 1000",
+        "UPDATE asset_status_refs SET badge_tone = 'default' WHERE badge_tone IS NULL OR badge_tone = ''",
+        """
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint WHERE conname = 'assets_work_group_id_fkey'
+            ) THEN
+                ALTER TABLE assets
+                    ADD CONSTRAINT assets_work_group_id_fkey
+                    FOREIGN KEY (work_group_id) REFERENCES work_groups(id);
+            END IF;
+        END$$;
+        """,
     ]
     with engine.begin() as conn:
         for stmt in statements:
@@ -291,13 +790,79 @@ def _normalize_asset_type_status_to_korean(db: Session):
     db.flush()
 
 
+def _parse_structured_notes_text(notes: str | None) -> dict[str, str]:
+    raw = str(notes or "").strip()
+    note_map: dict[str, str] = {}
+    if not raw:
+        return note_map
+    for chunk in raw.split(" | "):
+        line = chunk.strip()
+        if not line or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key or not value:
+            continue
+        note_map[key] = value
+    return note_map
+
+
+def _backfill_asset_meta_from_notes(db: Session):
+    rows = db.query(models.Asset).filter(models.Asset.asset_meta.is_(None), models.Asset.notes.isnot(None)).all()
+    for asset in rows:
+        parsed = _parse_structured_notes_text(asset.notes)
+        if parsed:
+            asset.asset_meta = parsed
+    db.flush()
+
+
 def ensure_default_references():
     with Session(bind=engine) as db:
         _normalize_asset_type_status_to_korean(db)
+        _backfill_asset_meta_from_notes(db)
+        legacy_work_group_rows = (
+            db.query(models.Location.id, models.Location.name)
+            .filter(models.Location.address == "업무그룹")
+            .order_by(models.Location.sort_order.asc(), models.Location.id.asc())
+            .all()
+        )
+        for _, work_group_name in legacy_work_group_rows:
+            if not work_group_name:
+                continue
+            exists = db.query(models.WorkGroup).filter(models.WorkGroup.name == work_group_name).first()
+            if exists:
+                continue
+            db.add(models.WorkGroup(name=work_group_name, sort_order=(db.query(func.max(models.WorkGroup.sort_order)).scalar() or 0) + 1))
+        db.flush()
+        for legacy_location_id, work_group_name in legacy_work_group_rows:
+            target = db.query(models.WorkGroup).filter(models.WorkGroup.name == work_group_name).first()
+            if not target:
+                continue
+            db.query(models.Asset).filter(models.Asset.location_id == legacy_location_id).update(
+                {models.Asset.work_group_id: target.id, models.Asset.location_id: None},
+                synchronize_session=False,
+            )
+        db.query(models.Location).filter(models.Location.address == "업무그룹").delete(synchronize_session=False)
+
         _seed_reference_rows(db, models.Category, SAMPLE_REFERENCE_DATA["categories"])
         _seed_reference_rows(db, models.Vendor, SAMPLE_REFERENCE_DATA["vendors"])
         _seed_reference_rows(db, models.Location, SAMPLE_REFERENCE_DATA["locations"])
-        _seed_reference_rows(db, models.StockType, SAMPLE_REFERENCE_DATA["stock_types"])
+        _seed_reference_rows(db, models.WorkGroup, SAMPLE_REFERENCE_DATA["work_groups"])
+        for order, name in enumerate(SAMPLE_REFERENCE_DATA["stock_types"], start=1):
+            found = db.query(models.StockType).filter(models.StockType.name == name).first()
+            inferred_system_key = crud._inferred_stock_type_system_key(name)
+            if found:
+                if not str(found.system_key or "").strip():
+                    found.system_key = inferred_system_key
+                continue
+            db.add(
+                models.StockType(
+                    name=name,
+                    system_key=inferred_system_key,
+                    sort_order=order,
+                )
+            )
 
         asset_type_desc = {
             "하드웨어": "PC, 서버, 네트워크, 모바일 등 물리 장비",
@@ -322,11 +887,25 @@ def ensure_default_references():
         }
         for order, name in enumerate(SAMPLE_REFERENCE_DATA["asset_statuses"], start=1):
             found = db.query(models.AssetStatusRef).filter(models.AssetStatusRef.name == name).first()
+            inferred_system_key = crud._inferred_asset_status_system_key(name)
+            inferred_badge_tone = crud._asset_status_badge_tone_from_system_key(inferred_system_key)
             if found:
                 if not found.description:
                     found.description = status_desc.get(name)
+                if not str(found.system_key or "").strip():
+                    found.system_key = inferred_system_key
+                if not str(found.badge_tone or "").strip():
+                    found.badge_tone = inferred_badge_tone
                 continue
-            db.add(models.AssetStatusRef(name=name, description=status_desc.get(name), sort_order=order))
+            db.add(
+                models.AssetStatusRef(
+                    name=name,
+                    description=status_desc.get(name),
+                    system_key=inferred_system_key,
+                    badge_tone=inferred_badge_tone,
+                    sort_order=order,
+                )
+            )
 
         license_status_desc = {
             "사용중": "현재 사용 가능한 상태",
@@ -359,24 +938,29 @@ def ensure_default_references():
                 continue
             db.add(models.RenewalCycleRef(name=name, description=name, sort_order=order))
 
+        for stock_type in db.query(models.StockType).all():
+            if not str(stock_type.system_key or "").strip():
+                stock_type.system_key = crud._inferred_stock_type_system_key(stock_type.name)
+
+        status_rows = db.query(models.AssetStatusRef).all()
+        status_key_by_name: dict[str, str | None] = {}
+        for status_row in status_rows:
+            if not str(status_row.system_key or "").strip():
+                status_row.system_key = crud._inferred_asset_status_system_key(status_row.name)
+            if not str(status_row.badge_tone or "").strip():
+                status_row.badge_tone = crud._asset_status_badge_tone_from_system_key(status_row.system_key)
+            status_key_by_name[status_row.name] = crud._asset_status_effective_system_key(status_row)
+
         # Backfill legacy rows where stock_type_id is empty so stock-type filter works on existing data.
-        stock_type_ids = {item.name: item.id for item in db.query(models.StockType).all()}
-        status_to_stock_name = {
-            "in_stock": "재고",
-            "assigned": "사용중",
-            "maintenance": "수리중",
-            "retired": "폐기 예정",
-            "disposed": "폐기 예정",
-            "재고": "재고",
-            "할당됨": "사용중",
-            "유지보수": "수리중",
-            "퇴역": "폐기 예정",
-            "폐기": "폐기 예정",
-        }
+        stock_type_id_by_system_key: dict[str, int] = {}
+        for item in db.query(models.StockType).all():
+            system_key = crud._stock_type_effective_system_key(item)
+            if system_key and system_key not in stock_type_id_by_system_key:
+                stock_type_id_by_system_key[system_key] = item.id
         assets_without_stock_type = db.query(models.Asset).filter(models.Asset.stock_type_id.is_(None)).all()
         for asset in assets_without_stock_type:
-            mapped_name = status_to_stock_name.get(asset.status or "")
-            mapped_id = stock_type_ids.get(mapped_name or "")
+            status_system_key = status_key_by_name.get(asset.status or "") or crud._inferred_asset_status_system_key(asset.status)
+            mapped_id = stock_type_id_by_system_key.get(status_system_key or "")
             if mapped_id:
                 asset.stock_type_id = mapped_id
 
@@ -396,15 +980,6 @@ def ensure_default_references():
         db.commit()
 
 
-@app.on_event("startup")
-def on_startup():
-    _enforce_production_security_defaults()
-    Base.metadata.create_all(bind=engine)
-    ensure_schema_updates()
-    ensure_default_references()
-    _ensure_default_admin_user()
-
-
 @app.get("/health", tags=["System"])
 def health_check():
     return {"status": "ok", "service": settings.app_name, "env": settings.app_env}
@@ -420,9 +995,15 @@ def login_page(request: Request):
 @app.post("/login", tags=["Pages"])
 def login_action(request: Request, username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
     username = username.strip()
+    attempt_key = _login_attempt_key(request, username)
+    locked, _ = _is_login_locked(attempt_key)
+    if locked:
+        return RedirectResponse(url="/login?error=locked", status_code=303)
     user = db.query(models.AppUser).filter(models.AppUser.username == username).first()
     if not user or not user.is_active or not _verify_password(password, user.password_hash):
+        _register_login_failure(attempt_key)
         return RedirectResponse(url="/login?error=1", status_code=303)
+    _clear_login_failures(attempt_key)
     response = RedirectResponse(url="/app", status_code=303)
     _set_session_cookie(response, request, user.username)
     return response
@@ -432,6 +1013,7 @@ def login_action(request: Request, username: str = Form(...), password: str = Fo
 def logout():
     response = RedirectResponse(url="/login", status_code=303)
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(CSRF_COOKIE_NAME, path="/")
     return response
 
 
@@ -578,6 +1160,11 @@ def app_reference_page():
     return FileResponse(static_dir / "app_reference.html")
 
 
+@app.get("/app/reference-groups", tags=["Pages"])
+def app_reference_groups_page():
+    return FileResponse(static_dir / "app_reference_groups.html")
+
+
 @app.get("/app/assets/new", tags=["Pages"])
 def app_asset_create_page():
     return FileResponse(static_dir / "app_asset_create.html")
@@ -615,7 +1202,7 @@ def landing_page():
 
 @app.get("/help", tags=["Pages"])
 def help_page():
-    return FileResponse(static_dir / "app_help.html")
+    return FileResponse(static_dir / "help.html")
 
 
 @app.get("/app/help", tags=["Pages"])
@@ -625,7 +1212,7 @@ def app_help_page():
 
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
-    return Response(status_code=204)
+    return FileResponse(static_dir / "favicon.svg", media_type="image/svg+xml")
 
 
 @app.post("/api/v1/categories", response_model=schemas.CategoryRead, tags=["Reference Data"])
@@ -724,6 +1311,38 @@ def reorder_locations(payload: schemas.ReferenceReorderRequest, db: Session = De
     return Response(status_code=204)
 
 
+@app.post("/api/v1/work-groups", response_model=schemas.WorkGroupRead, tags=["Reference Data"])
+def create_work_group(payload: schemas.WorkGroupCreate, db: Session = Depends(get_db)):
+    return crud.create_work_group(db, payload)
+
+
+@app.get("/api/v1/work-groups", response_model=list[schemas.WorkGroupRead], tags=["Reference Data"])
+def list_work_groups(db: Session = Depends(get_db)):
+    return crud.list_work_groups(db)
+
+
+@app.patch("/api/v1/work-groups/{work_group_id}", response_model=schemas.WorkGroupRead, tags=["Reference Data"])
+def update_work_group_name(work_group_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
+    return crud.update_reference_name(db, models.WorkGroup, work_group_id, payload.name)
+
+
+@app.post("/api/v1/work-groups/{work_group_id}/move", response_model=schemas.WorkGroupRead, tags=["Reference Data"])
+def move_work_group(work_group_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
+    return crud.move_reference_order(db, models.WorkGroup, work_group_id, direction)
+
+
+@app.delete("/api/v1/work-groups/{work_group_id}", status_code=204, tags=["Reference Data"])
+def delete_work_group(work_group_id: int, db: Session = Depends(get_db)):
+    crud.delete_reference_if_unused(db, models.WorkGroup, models.Asset.work_group_id, work_group_id)
+    return Response(status_code=204)
+
+
+@app.post("/api/v1/work-groups/reorder", status_code=204, tags=["Reference Data"])
+def reorder_work_groups(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
+    crud.reorder_reference(db, models.WorkGroup, payload.ids)
+    return Response(status_code=204)
+
+
 @app.post("/api/v1/stock-types", response_model=schemas.StockTypeRead, tags=["Reference Data"])
 def create_stock_type(payload: schemas.StockTypeCreate, db: Session = Depends(get_db)):
     return crud.create_stock_type(db, payload)
@@ -735,8 +1354,8 @@ def list_stock_types(db: Session = Depends(get_db)):
 
 
 @app.patch("/api/v1/stock-types/{stock_type_id}", response_model=schemas.StockTypeRead, tags=["Reference Data"])
-def update_stock_type_name(stock_type_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
-    return crud.update_reference_name(db, models.StockType, stock_type_id, payload.name)
+def update_stock_type(stock_type_id: int, payload: schemas.StockTypeUpdate, db: Session = Depends(get_db)):
+    return crud.update_stock_type(db, stock_type_id, payload)
 
 
 @app.post("/api/v1/stock-types/{stock_type_id}/move", response_model=schemas.StockTypeRead, tags=["Reference Data"])
@@ -754,6 +1373,137 @@ def delete_stock_type(stock_type_id: int, db: Session = Depends(get_db)):
 def reorder_stock_types(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
     crud.reorder_reference(db, models.StockType, payload.ids)
     return Response(status_code=204)
+
+
+@app.post("/api/v1/custom-reference-tabs", response_model=schemas.CustomReferenceTabRead, tags=["Reference Data"])
+def create_custom_reference_tab(payload: schemas.CustomReferenceTabCreate, db: Session = Depends(get_db)):
+    return crud.create_custom_reference_tab(db, payload)
+
+
+@app.get("/api/v1/custom-reference-tabs", response_model=list[schemas.CustomReferenceTabRead], tags=["Reference Data"])
+def list_custom_reference_tabs(db: Session = Depends(get_db)):
+    return crud.list_custom_reference_tabs(db)
+
+
+@app.patch("/api/v1/custom-reference-tabs/{tab_id}", response_model=schemas.CustomReferenceTabRead, tags=["Reference Data"])
+def update_custom_reference_tab_name(tab_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
+    row = crud.update_reference_name(db, models.CustomReferenceTab, tab_id, payload.name)
+    row.item_count = db.query(func.count(models.CustomReferenceItem.id)).filter(models.CustomReferenceItem.tab_id == tab_id).scalar() or 0
+    return row
+
+
+@app.delete("/api/v1/custom-reference-tabs/{tab_id}", status_code=204, tags=["Reference Data"])
+def delete_custom_reference_tab(tab_id: int, db: Session = Depends(get_db)):
+    tab = db.query(models.CustomReferenceTab).filter(models.CustomReferenceTab.id == tab_id).first()
+    if not tab:
+        raise HTTPException(status_code=404, detail="Tab not found")
+    item_count = db.query(func.count(models.CustomReferenceItem.id)).filter(models.CustomReferenceItem.tab_id == tab_id).scalar() or 0
+    if item_count > 0:
+        raise HTTPException(status_code=400, detail=f"기준정보가 남아있어 삭제할 수 없습니다. 항목 수: {item_count}")
+    db.delete(tab)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/api/v1/custom-reference-tabs/{tab_id}/move", response_model=schemas.CustomReferenceTabRead, tags=["Reference Data"])
+def move_custom_reference_tab(tab_id: int, direction: str = Query(pattern="^(up|down)$"), db: Session = Depends(get_db)):
+    row = crud.move_reference_order(db, models.CustomReferenceTab, tab_id, direction)
+    row.item_count = db.query(func.count(models.CustomReferenceItem.id)).filter(models.CustomReferenceItem.tab_id == tab_id).scalar() or 0
+    return row
+
+
+@app.post("/api/v1/custom-reference-tabs/reorder", status_code=204, tags=["Reference Data"])
+def reorder_custom_reference_tabs(payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
+    crud.reorder_reference(db, models.CustomReferenceTab, payload.ids)
+    return Response(status_code=204)
+
+
+@app.post(
+    "/api/v1/custom-reference-tabs/{tab_id}/items",
+    response_model=schemas.CustomReferenceItemRead,
+    tags=["Reference Data"],
+)
+def create_custom_reference_item(tab_id: int, payload: schemas.CustomReferenceItemCreate, db: Session = Depends(get_db)):
+    return crud.create_custom_reference_item(db, tab_id, payload)
+
+
+@app.get(
+    "/api/v1/custom-reference-tabs/{tab_id}/items",
+    response_model=list[schemas.CustomReferenceItemRead],
+    tags=["Reference Data"],
+)
+def list_custom_reference_items(tab_id: int, db: Session = Depends(get_db)):
+    return crud.list_custom_reference_items(db, tab_id)
+
+
+@app.patch(
+    "/api/v1/custom-reference-tabs/{tab_id}/items/{item_id}",
+    response_model=schemas.CustomReferenceItemRead,
+    tags=["Reference Data"],
+)
+def update_custom_reference_item_name(
+    tab_id: int,
+    item_id: int,
+    payload: schemas.ReferenceNameUpdate,
+    db: Session = Depends(get_db),
+):
+    return crud.update_custom_reference_item_name(db, tab_id, item_id, payload.name)
+
+
+@app.delete("/api/v1/custom-reference-tabs/{tab_id}/items/{item_id}", status_code=204, tags=["Reference Data"])
+def delete_custom_reference_item(tab_id: int, item_id: int, db: Session = Depends(get_db)):
+    crud.delete_custom_reference_item(db, tab_id, item_id)
+    return Response(status_code=204)
+
+
+@app.post(
+    "/api/v1/custom-reference-tabs/{tab_id}/items/{item_id}/move",
+    response_model=schemas.CustomReferenceItemRead,
+    tags=["Reference Data"],
+)
+def move_custom_reference_item(
+    tab_id: int,
+    item_id: int,
+    direction: str = Query(pattern="^(up|down)$"),
+    db: Session = Depends(get_db),
+):
+    return crud.move_custom_reference_item(db, tab_id, item_id, direction)
+
+
+@app.post("/api/v1/custom-reference-tabs/{tab_id}/items/reorder", status_code=204, tags=["Reference Data"])
+def reorder_custom_reference_items(tab_id: int, payload: schemas.ReferenceReorderRequest, db: Session = Depends(get_db)):
+    crud.reorder_custom_reference_items(db, tab_id, payload.ids)
+    return Response(status_code=204)
+
+
+@app.get("/api/v1/asset-field-definitions", response_model=list[schemas.AssetFieldDefinitionRead], tags=["Reference Data"])
+def list_asset_field_definitions(include_inactive: bool = True, db: Session = Depends(get_db)):
+    return crud.list_asset_field_definitions(db, include_inactive=include_inactive)
+
+
+@app.post("/api/v1/asset-field-definitions", response_model=schemas.AssetFieldDefinitionRead, tags=["Reference Data"])
+def create_asset_field_definition(payload: schemas.AssetFieldDefinitionCreate, db: Session = Depends(get_db)):
+    return crud.create_asset_field_definition(db, payload)
+
+
+@app.patch("/api/v1/asset-field-definitions/{field_definition_id}", response_model=schemas.AssetFieldDefinitionRead, tags=["Reference Data"])
+def update_asset_field_definition(
+    field_definition_id: int,
+    payload: schemas.AssetFieldDefinitionUpdate,
+    db: Session = Depends(get_db),
+):
+    return crud.update_asset_field_definition(db, field_definition_id, payload)
+
+
+@app.post("/api/v1/asset-field-definitions/reorder", status_code=204, tags=["Reference Data"])
+def reorder_asset_field_definitions(payload: schemas.AssetFieldDefinitionReorderRequest, db: Session = Depends(get_db)):
+    crud.reorder_reference(db, models.AssetFieldDefinition, payload.ids)
+    return Response(status_code=204)
+
+
+@app.get("/api/v1/assets/field-layout", response_model=list[schemas.AssetFieldDefinitionRead], tags=["Assets"])
+def get_asset_field_layout(db: Session = Depends(get_db)):
+    return crud.list_asset_field_definitions(db, include_inactive=False)
 
 
 @app.post("/api/v1/asset-types", response_model=schemas.AssetTypeRead, tags=["Reference Data"])
@@ -799,8 +1549,8 @@ def list_asset_statuses(db: Session = Depends(get_db)):
 
 
 @app.patch("/api/v1/asset-statuses/{asset_status_id}", response_model=schemas.AssetStatusRead, tags=["Reference Data"])
-def update_asset_status_name(asset_status_id: int, payload: schemas.ReferenceNameUpdate, db: Session = Depends(get_db)):
-    return crud.update_asset_status_name(db, asset_status_id, payload.name)
+def update_asset_status(asset_status_id: int, payload: schemas.AssetStatusUpdate, db: Session = Depends(get_db)):
+    return crud.update_asset_status_ref(db, asset_status_id, payload)
 
 
 @app.post("/api/v1/asset-statuses/{asset_status_id}/move", response_model=schemas.AssetStatusRead, tags=["Reference Data"])
@@ -908,25 +1658,137 @@ def _seed_reference_rows(db: Session, model_cls, names: list[str]) -> int:
 
 @app.post("/api/v1/references/seed-from-sample", response_model=schemas.SampleReferenceSeedResult, tags=["Reference Data"])
 def seed_references_from_sample(db: Session = Depends(get_db)):
-    created_categories = _seed_reference_rows(db, models.Category, SAMPLE_REFERENCE_DATA["categories"])
-    created_vendors = _seed_reference_rows(db, models.Vendor, SAMPLE_REFERENCE_DATA["vendors"])
-    created_locations = _seed_reference_rows(db, models.Location, SAMPLE_REFERENCE_DATA["locations"])
-    created_stock_types = _seed_reference_rows(db, models.StockType, SAMPLE_REFERENCE_DATA["stock_types"])
-    created_asset_types = _seed_reference_rows(db, models.AssetTypeRef, SAMPLE_REFERENCE_DATA["asset_types"])
-    created_asset_statuses = _seed_reference_rows(db, models.AssetStatusRef, SAMPLE_REFERENCE_DATA["asset_statuses"])
-    created_license_statuses = _seed_reference_rows(db, models.LicenseStatusRef, SAMPLE_REFERENCE_DATA["license_statuses"])
-    created_renewal_cycles = _seed_reference_rows(db, models.RenewalCycleRef, SAMPLE_REFERENCE_DATA["renewal_cycles"])
-    db.commit()
+    before = {
+        "created_categories": db.query(func.count(models.Category.id)).scalar() or 0,
+        "created_vendors": db.query(func.count(models.Vendor.id)).scalar() or 0,
+        "created_locations": db.query(func.count(models.Location.id)).scalar() or 0,
+        "created_work_groups": db.query(func.count(models.WorkGroup.id)).scalar() or 0,
+        "created_stock_types": db.query(func.count(models.StockType.id)).scalar() or 0,
+        "created_asset_types": db.query(func.count(models.AssetTypeRef.id)).scalar() or 0,
+        "created_asset_statuses": db.query(func.count(models.AssetStatusRef.id)).scalar() or 0,
+        "created_license_statuses": db.query(func.count(models.LicenseStatusRef.id)).scalar() or 0,
+        "created_renewal_cycles": db.query(func.count(models.RenewalCycleRef.id)).scalar() or 0,
+    }
+    ensure_default_references()
+    db.expire_all()
+    after = {
+        "created_categories": db.query(func.count(models.Category.id)).scalar() or 0,
+        "created_vendors": db.query(func.count(models.Vendor.id)).scalar() or 0,
+        "created_locations": db.query(func.count(models.Location.id)).scalar() or 0,
+        "created_work_groups": db.query(func.count(models.WorkGroup.id)).scalar() or 0,
+        "created_stock_types": db.query(func.count(models.StockType.id)).scalar() or 0,
+        "created_asset_types": db.query(func.count(models.AssetTypeRef.id)).scalar() or 0,
+        "created_asset_statuses": db.query(func.count(models.AssetStatusRef.id)).scalar() or 0,
+        "created_license_statuses": db.query(func.count(models.LicenseStatusRef.id)).scalar() or 0,
+        "created_renewal_cycles": db.query(func.count(models.RenewalCycleRef.id)).scalar() or 0,
+    }
     return schemas.SampleReferenceSeedResult(
-        created_categories=created_categories,
-        created_vendors=created_vendors,
-        created_locations=created_locations,
-        created_stock_types=created_stock_types,
-        created_asset_types=created_asset_types,
-        created_asset_statuses=created_asset_statuses,
-        created_license_statuses=created_license_statuses,
-        created_renewal_cycles=created_renewal_cycles,
+        **{key: max(0, after[key] - before[key]) for key in before},
     )
+
+
+@app.get("/api/v1/reference-tabs/labels", response_model=schemas.ReferenceTabLabelsRead, tags=["Reference Data"])
+def get_reference_tab_labels(db: Session = Depends(get_db)):
+    return {"labels": _get_reference_tab_labels(db)}
+
+
+@app.patch("/api/v1/reference-tabs/labels/{tab_key}", response_model=schemas.ReferenceTabLabelsRead, tags=["Reference Data"])
+def update_reference_tab_label(tab_key: str, payload: schemas.ReferenceTabLabelUpdate, db: Session = Depends(get_db)):
+    if tab_key not in REFERENCE_TAB_DEFAULT_LABELS:
+        raise HTTPException(status_code=404, detail="지원하지 않는 탭 키입니다.")
+    normalized = payload.label.strip()
+    if not normalized:
+        raise HTTPException(status_code=400, detail="탭 이름은 비워둘 수 없습니다.")
+    setting_key = _reference_tab_setting_key(tab_key)
+    row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == setting_key).first()
+    if row:
+        row.setting_value = normalized
+    else:
+        db.add(models.AppSetting(setting_key=setting_key, setting_value=normalized))
+    db.commit()
+    return {"labels": _get_reference_tab_labels(db)}
+
+
+@app.delete("/api/v1/reference-tabs/labels/{tab_key}", response_model=schemas.ReferenceTabLabelsRead, tags=["Reference Data"])
+def reset_reference_tab_label(tab_key: str, db: Session = Depends(get_db)):
+    if tab_key not in REFERENCE_TAB_DEFAULT_LABELS:
+        raise HTTPException(status_code=404, detail="지원하지 않는 탭 키입니다.")
+    setting_key = _reference_tab_setting_key(tab_key)
+    db.query(models.AppSetting).filter(models.AppSetting.setting_key == setting_key).delete(synchronize_session=False)
+    db.commit()
+    return {"labels": _get_reference_tab_labels(db)}
+
+
+@app.get("/api/v1/reference-tabs/order", response_model=schemas.ReferenceTabOrderRead, tags=["Reference Data"])
+def get_reference_tab_order(db: Session = Depends(get_db)):
+    return {"order": _get_reference_tab_order(db)}
+
+
+@app.patch("/api/v1/reference-tabs/order", response_model=schemas.ReferenceTabOrderRead, tags=["Reference Data"])
+def update_reference_tab_order(payload: schemas.ReferenceTabOrderUpdate, db: Session = Depends(get_db)):
+    hidden_rows = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_HIDDEN_SETTING_KEY).first()
+    hidden: set[str] = set()
+    if hidden_rows and hidden_rows.setting_value.strip():
+        try:
+            parsed_hidden = json.loads(hidden_rows.setting_value)
+            if isinstance(parsed_hidden, list):
+                hidden = {str(item) for item in parsed_hidden if str(item) in REFERENCE_TAB_DEFAULT_LABELS}
+        except json.JSONDecodeError:
+            hidden = set()
+    visible_keys = [key for key in REFERENCE_TAB_DEFAULT_LABELS.keys() if key not in hidden]
+    incoming = [str(item) for item in payload.order]
+    filtered = [item for item in incoming if item in visible_keys]
+    for key in visible_keys:
+        if key not in filtered:
+            filtered.append(key)
+    row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_ORDER_SETTING_KEY).first()
+    encoded = json.dumps(filtered, ensure_ascii=False)
+    if row:
+        row.setting_value = encoded
+    else:
+        db.add(models.AppSetting(setting_key=REFERENCE_TAB_ORDER_SETTING_KEY, setting_value=encoded))
+    db.commit()
+    return {"order": filtered}
+
+
+@app.get("/api/v1/reference-groups/order", response_model=schemas.ReferenceGroupOrderRead, tags=["Reference Data"])
+def get_reference_group_order(db: Session = Depends(get_db)):
+    return {"order": _get_reference_group_order(db)}
+
+
+@app.patch("/api/v1/reference-groups/order", response_model=schemas.ReferenceGroupOrderRead, tags=["Reference Data"])
+def update_reference_group_order(payload: schemas.ReferenceGroupOrderUpdate, db: Session = Depends(get_db)):
+    incoming = [str(item) for item in payload.order]
+    return {"order": _persist_reference_group_order(db, incoming)}
+
+
+@app.delete("/api/v1/reference-tabs/{tab_key}", response_model=schemas.ReferenceTabOrderRead, tags=["Reference Data"])
+def delete_reference_tab(tab_key: str, db: Session = Depends(get_db)):
+    if tab_key not in REFERENCE_TAB_DEFAULT_LABELS:
+        raise HTTPException(status_code=404, detail="지원하지 않는 탭 키입니다.")
+    counts = _default_reference_tab_counts(db)
+    count = int(counts.get(tab_key, 0))
+    if count > 0:
+        raise HTTPException(status_code=400, detail=f"기준정보가 없어야 삭제할 수 있습니다. 항목 수: {count}")
+
+    hidden_row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_HIDDEN_SETTING_KEY).first()
+    hidden: list[str] = []
+    if hidden_row and hidden_row.setting_value.strip():
+        try:
+            parsed = json.loads(hidden_row.setting_value)
+            if isinstance(parsed, list):
+                hidden = [str(item) for item in parsed if str(item) in REFERENCE_TAB_DEFAULT_LABELS]
+        except json.JSONDecodeError:
+            hidden = []
+    if tab_key not in hidden:
+        hidden.append(tab_key)
+    encoded = json.dumps(hidden, ensure_ascii=False)
+    if hidden_row:
+        hidden_row.setting_value = encoded
+    else:
+        db.add(models.AppSetting(setting_key=REFERENCE_TAB_HIDDEN_SETTING_KEY, setting_value=encoded))
+    db.commit()
+    return {"order": _get_reference_tab_order(db)}
 
 
 @app.post("/api/v1/assets", response_model=schemas.AssetRead, tags=["Assets"])
@@ -936,116 +1798,246 @@ def create_asset(payload: schemas.AssetCreate, db: Session = Depends(get_db)):
 
 @app.get("/api/v1/assets", response_model=list[schemas.AssetRead], tags=["Assets"])
 def list_assets(
+    response: Response,
     q: str | None = None,
     asset_type: str | None = None,
     status: str | None = None,
     category_id: int | None = None,
     vendor_id: int | None = None,
     location_id: int | None = None,
+    work_group_id: int | None = None,
     stock_type_id: int | None = None,
+    note_filter: list[str] = Query(default=[]),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     sort_by: str = Query(default="id", pattern="^(id|asset_tag|name|asset_type|status|purchase_date|purchase_cost|contract_end_date|created_at)$"),
     sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
 ):
+    response.headers["X-API-Notice"] = "Use /api/v1/assets/page for paginated queries."
+    parsed_note_filters: list[tuple[str, str]] = []
+    for raw in note_filter:
+        line = str(raw or "").strip()
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if key and value:
+            parsed_note_filters.append((key, value))
     return crud.list_assets(
         db,
         status=status,
         category_id=category_id,
         vendor_id=vendor_id,
         location_id=location_id,
+        work_group_id=work_group_id,
         stock_type_id=stock_type_id,
         asset_type=asset_type,
         query_text=q,
         sort_by=sort_by,
         sort_order=sort_order,
+        note_filters=parsed_note_filters,
+        limit=limit,
+        offset=offset,
     )
 
 
+@app.get("/api/v1/assets/page", response_model=schemas.AssetListPage, tags=["Assets"])
+def list_assets_page(
+    q: str | None = None,
+    asset_type: str | None = None,
+    status: str | None = None,
+    category_id: int | None = None,
+    vendor_id: int | None = None,
+    location_id: int | None = None,
+    work_group_id: int | None = None,
+    stock_type_id: int | None = None,
+    note_filter: list[str] = Query(default=[]),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=10, le=200),
+    sort_by: str = Query(default="id", pattern="^(id|asset_tag|name|asset_type|status|purchase_date|purchase_cost|contract_end_date|created_at)$"),
+    sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
+    db: Session = Depends(get_db),
+):
+    parsed_note_filters: list[tuple[str, str]] = []
+    for raw in note_filter:
+        line = str(raw or "").strip()
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if key and value:
+            parsed_note_filters.append((key, value))
+    total, items = crud.list_assets_paginated(
+        db,
+        status=status,
+        category_id=category_id,
+        vendor_id=vendor_id,
+        location_id=location_id,
+        work_group_id=work_group_id,
+        stock_type_id=stock_type_id,
+        asset_type=asset_type,
+        query_text=q,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        page=page,
+        page_size=page_size,
+        note_filters=parsed_note_filters,
+    )
+    return schemas.AssetListPage(total=total, page=page, page_size=page_size, items=items)
+
+
 @app.get("/api/v1/assets/excel-template", tags=["Assets"])
-def download_asset_excel_template():
+def download_asset_excel_template(db: Session = Depends(get_db)):
     workbook = Workbook()
     sheet = workbook.active
-    sheet.title = "assets"
+    sheet.title = "현재_S2B(수정)"
     headers = [
-        "자산태그",
-        "자산명",
+        "고정자산번호",
+        "관리번호",
+        "번호",
+        "인터넷접점\n대상여부",
+        "자산소유",
+        "자산분류",
         "자산유형",
-        "재고 형태",
-        "시리얼번호",
-        "모델번호",
-        "라이선스/플랜",
-        "구매일",
-        "구매금액",
-        "보증만료일",
-        "계약시작일",
-        "계약종료일",
-        "갱신주기",
-        "상태",
-        "카테고리명",
-        "벤더명",
-        "위치명",
+        "자산명",
+        "모델명",
+        "HOSTNAME",
+        "업무그룹",
+        "운영IP",
+        "기타IP",
+        "수량",
+        "수량기준",
+        "공제회담당",
+        "유지관리담당",
+        "임차",
+        "자산소유권",
+        "도입일\n(무상시작)",
+        "유상 시작일",
+        "유상 종료",
+        "유지보수상태",
+        "자산상태",
+        "위치",
+        "상세위치",
+        "RACK",
+        "제작사",
+        "도입사업명",
+        "도입금액",
+        "모/자 구분",
+        "EOS예정일",
+        "OS",
+        "SW Version",
+        "시리얼",
+        "CPU Model",
+        "CPU코어",
+        "메모리\n(최대)",
+        "메모리\n(사용)",
+        "메모리\n(최대뱅크)",
+        "메모리\n(사용뱅크)",
+        "디스크\n(최대)",
+        "디스크\n(사용)",
+        "NIC1IP",
+        "VIP1",
+        "MACHINE\nTYPE",
         "비고",
+        "담당엔지니어",
+        "유지관리업체",
+        "사용용도",
     ]
     sheet.append(headers)
-    categories = SAMPLE_REFERENCE_DATA["categories"]
-    vendors = SAMPLE_REFERENCE_DATA["vendors"]
-    locations = SAMPLE_REFERENCE_DATA["locations"]
-    stock_types = SAMPLE_REFERENCE_DATA["stock_types"]
-    status_list = SAMPLE_REFERENCE_DATA["asset_statuses"]
-    asset_type_codes = SAMPLE_REFERENCE_DATA["asset_types"]
-    models_by_type = {
-        "하드웨어": ["ThinkPad T14", "Dell OptiPlex 7000", "HP ProLiant DL380", "Cisco Catalyst 9300", "iPhone 15"],
-        "소프트웨어": ["Windows 11 Pro", "M365 Apps", "Adobe Creative Cloud", "JetBrains All Products", "VMware vSphere"],
-        "서브스크립션": ["M365 E3", "Google Workspace Business", "Atlassian Jira Premium", "Zoom Business", "AWS Support Plan"],
-        "기타": ["전자서명 토큰", "보안키", "테스트장비", "회의실 패널", "기타 SaaS"],
-    }
+    def ordered_names(model_cls) -> list[str]:
+        return [
+            row[0]
+            for row in db.query(model_cls.name).order_by(model_cls.sort_order.asc(), model_cls.id.asc()).all()
+            if str(row[0] or "").strip()
+        ]
 
-    start_date = date(2025, 1, 1)
-    for i in range(1, 121):
-        asset_type = asset_type_codes[(i - 1) % len(asset_type_codes)]
-        category = categories[(i - 1) % len(categories)]
-        vendor = vendors[(i - 1) % len(vendors)]
-        location = locations[(i - 1) % len(locations)]
-        status = status_list[(i - 1) % len(status_list)]
-        stock_type = stock_types[(i - 1) % len(stock_types)]
-        model_name = models_by_type[asset_type][(i - 1) % len(models_by_type[asset_type])]
+    def custom_reference_item_names(*aliases: str) -> list[str]:
+        normalized_aliases = {"".join(str(alias or "").split()).lower() for alias in aliases if str(alias or "").strip()}
+        for tab in db.query(models.CustomReferenceTab).order_by(models.CustomReferenceTab.sort_order.asc(), models.CustomReferenceTab.id.asc()).all():
+            tab_key = "".join(str(tab.name or "").split()).lower()
+            if tab_key not in normalized_aliases:
+                continue
+            return [
+                row[0]
+                for row in db.query(models.CustomReferenceItem.name)
+                .filter(models.CustomReferenceItem.tab_id == tab.id)
+                .order_by(models.CustomReferenceItem.sort_order.asc(), models.CustomReferenceItem.id.asc())
+                .all()
+                if str(row[0] or "").strip()
+            ]
+        return []
 
-        purchase_date = start_date + timedelta(days=i * 3)
-        warranty_expiry = purchase_date + timedelta(days=365 * 3) if asset_type == "하드웨어" else ""
-        contract_start = purchase_date if asset_type in {"서브스크립션", "소프트웨어"} else ""
-        contract_end = purchase_date + timedelta(days=365) if asset_type in {"서브스크립션", "소프트웨어"} else ""
-        renewal_cycle = "연간" if asset_type in {"서브스크립션", "소프트웨어"} else ""
-        license_plan = f"{model_name} Plan {(i % 4) + 1}" if asset_type in {"서브스크립션", "소프트웨어"} else ""
-        serial_number = f"SN-{i:05d}" if asset_type in {"하드웨어", "기타"} else ""
-        price = 300000 + (i * 17500)
+    def cycle_value(values: list[str], index: int) -> str:
+        if not values:
+            return ""
+        return values[(index - 1) % len(values)]
 
-        tag_prefix = {
-            "하드웨어": "HW",
-            "소프트웨어": "SW",
-            "서브스크립션": "SUB",
-            "기타": "ETC",
-        }[asset_type]
+    categories = ordered_names(models.Category)
+    asset_types = ordered_names(models.AssetTypeRef)
+    stock_types = ordered_names(models.StockType)
+    renewal_cycles = ordered_names(models.RenewalCycleRef)
+    statuses = ordered_names(models.AssetStatusRef)
+    locations = ordered_names(models.Location)
+    work_groups = ordered_names(models.WorkGroup)
+    asset_ownerships = custom_reference_item_names("자산소유")
+    ownership_refs = custom_reference_item_names("자산소유권", "소유권", "벤더")
 
+    for i in range(1, 21):
         sheet.append(
             [
-                f"{tag_prefix}-{i:04d}",
-                f"{model_name} #{i}",
-                asset_type,
-                stock_type,
-                serial_number,
-                model_name,
-                license_plan,
-                purchase_date.isoformat(),
-                price,
-                warranty_expiry.isoformat() if warranty_expiry else "",
-                contract_start.isoformat() if contract_start else "",
-                contract_end.isoformat() if contract_end else "",
-                renewal_cycle,
-                status,
-                category,
-                vendor,
-                location,
-                f"샘플 데이터 {i}",
+                f"400-0300-0310-{i:05d}",
+                f"ASSET-{i:05d}",
+                str(i),
+                "N",
+                cycle_value(asset_ownerships, i),
+                cycle_value(categories, i),
+                cycle_value(asset_types, i),
+                f"샘플 자산 {i}",
+                f"MODEL-{i:03d}",
+                f"HOST-{i:03d}",
+                cycle_value(work_groups, i),
+                f"10.0.0.{i}",
+                "",
+                "1",
+                cycle_value(stock_types, i),
+                "",
+                "",
+                cycle_value(renewal_cycles, i),
+                cycle_value(ownership_refs, i),
+                "2020-01-01",
+                "",
+                "",
+                "유상",
+                cycle_value(statuses, i),
+                cycle_value(locations, i),
+                "",
+                "",
+                "",
+                "",
+                "0",
+                "",
+                "",
+                "",
+                "",
+                f"SERIAL-{i:05d}",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
             ]
         )
 
@@ -1060,9 +2052,62 @@ def download_asset_excel_template():
 
 
 @app.post("/api/v1/assets/import-excel", response_model=schemas.AssetExcelImportResult, tags=["Assets"])
-async def import_assets_excel(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def import_assets_excel(
+    file: UploadFile = File(...),
+    replace_existing: bool = Form(False),
+    sheet_name: str | None = Form(None),
+    preview_token: str = Form(...),
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
     payload = await file.read()
-    return crud.import_assets_from_excel(db, payload)
+    _validate_upload_payload(payload)
+    verified = _verify_asset_import_preview_token(preview_token)
+    if not verified:
+        raise HTTPException(status_code=400, detail="사전검증이 필요합니다. 먼저 사전검증을 수행해주세요.")
+    file_sha256 = hashlib.sha256(payload).hexdigest()
+    normalized_sheet = (sheet_name or "").strip() or None
+    if file_sha256 != str(verified.get("file_sha256") or ""):
+        raise HTTPException(status_code=400, detail="사전검증 이후 파일이 변경되었습니다. 다시 사전검증을 수행해주세요.")
+    if bool(replace_existing) != bool(verified.get("replace_existing")):
+        raise HTTPException(status_code=400, detail="사전검증 이후 업로드 옵션이 변경되었습니다. 다시 사전검증을 수행해주세요.")
+    if normalized_sheet != (verified.get("sheet_name") or None):
+        raise HTTPException(status_code=400, detail="사전검증 이후 시트 선택이 변경되었습니다. 다시 사전검증을 수행해주세요.")
+    if str(verified.get("username") or "").strip() != current_user.username:
+        raise HTTPException(status_code=400, detail="사전검증을 수행한 사용자와 현재 사용자가 다릅니다. 다시 사전검증을 수행해주세요.")
+    return crud.import_assets_from_excel(db, payload, replace_existing=replace_existing, sheet_name=normalized_sheet)
+
+
+@app.post("/api/v1/assets/import-excel/preview", response_model=schemas.AssetExcelPreviewResult, tags=["Assets"])
+async def preview_assets_excel(
+    file: UploadFile = File(...),
+    replace_existing: bool = Form(False),
+    sheet_name: str | None = Form(None),
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
+    payload = await file.read()
+    _validate_upload_payload(payload)
+    normalized_sheet = (sheet_name or "").strip() or None
+    result = crud.import_assets_from_excel(db, payload, replace_existing=replace_existing, dry_run=True, sheet_name=normalized_sheet)
+    token = _create_asset_import_preview_token(
+        payload,
+        replace_existing=replace_existing,
+        sheet_name=normalized_sheet,
+        username=current_user.username,
+    )
+    return schemas.AssetExcelPreviewResult(**result.model_dump(), preview_token=token, sheet_name=normalized_sheet)
+
+
+@app.post("/api/v1/assets/import-excel/sheets", response_model=schemas.AssetExcelSheetListRead, tags=["Assets"])
+async def list_asset_excel_sheets(file: UploadFile = File(...)):
+    payload = await file.read()
+    _validate_upload_payload(payload)
+    try:
+        workbook = load_workbook(filename=BytesIO(payload), data_only=True, read_only=True)
+    except (BadZipFile, OSError, ValueError):
+        raise HTTPException(status_code=400, detail="엑셀 파일을 읽을 수 없습니다.") from None
+    return schemas.AssetExcelSheetListRead(sheet_names=list(workbook.sheetnames), default_sheet=workbook.active.title if workbook.active else None)
 
 
 @app.get("/api/v1/licenses/excel-template", tags=["Licenses"])
@@ -1085,14 +2130,18 @@ def download_license_excel_template(db: Session = Depends(get_db)):
         "메모",
     ]
     sheet.append(headers)
-    vendors = SAMPLE_REFERENCE_DATA["vendors"]
+    vendors = [
+        row[0]
+        for row in db.query(models.Vendor.name).order_by(models.Vendor.sort_order.asc(), models.Vendor.id.asc()).all()
+        if str(row[0] or "").strip()
+    ] or [""]
     softwares = ["M365 E3", "Adobe Creative Cloud", "Atlassian Jira Premium", "Zoom Business", "Google Workspace"]
     status_rows = (
         db.query(models.LicenseStatusRef.name)
         .order_by(models.LicenseStatusRef.sort_order.asc(), models.LicenseStatusRef.id.asc())
         .all()
     )
-    status_codes = [row[0] for row in status_rows] or ["사용중", "만료"]
+    status_codes = [row[0] for row in status_rows if str(row[0] or "").strip()] or [""]
     start_date = date(2025, 1, 1)
     for i in range(1, 81):
         software_name = softwares[(i - 1) % len(softwares)]
@@ -1134,6 +2183,7 @@ def download_license_excel_template(db: Session = Depends(get_db)):
 @app.post("/api/v1/licenses/import-excel", response_model=schemas.LicenseExcelImportResult, tags=["Licenses"])
 async def import_licenses_excel(file: UploadFile = File(...), db: Session = Depends(get_db)):
     payload = await file.read()
+    _validate_upload_payload(payload)
     return crud.import_licenses_from_excel(db, payload)
 
 
@@ -1213,75 +2263,279 @@ def export_assets_excel(
     category_id: int | None = None,
     vendor_id: int | None = None,
     location_id: int | None = None,
+    work_group_id: int | None = None,
     stock_type_id: int | None = None,
+    note_filter: list[str] = Query(default=[]),
     sort_by: str = Query(default="id", pattern="^(id|asset_tag|name|asset_type|status|purchase_date|purchase_cost|contract_end_date|created_at)$"),
     sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
 ):
+    parsed_note_filters: list[tuple[str, str]] = []
+    for raw in note_filter:
+        line = str(raw or "").strip()
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if key and value:
+            parsed_note_filters.append((key, value))
     assets = crud.list_assets(
         db,
         status=status,
         category_id=category_id,
         vendor_id=vendor_id,
         location_id=location_id,
+        work_group_id=work_group_id,
         stock_type_id=stock_type_id,
         asset_type=asset_type,
         query_text=q,
         sort_by=sort_by,
         sort_order=sort_order,
+        note_filters=parsed_note_filters,
     )
+
+    def parse_structured_notes(asset: models.Asset) -> tuple[dict[str, str], list[str]]:
+        note_map = dict(asset.asset_meta or {}) if isinstance(asset.asset_meta, dict) else {}
+        notes = asset.notes
+        raw = (notes or "").strip()
+        free_parts: list[str] = []
+        if not raw:
+            return note_map, free_parts
+        for chunk in raw.split(" | "):
+            line = chunk.strip()
+            if not line:
+                continue
+            if ":" not in line:
+                free_parts.append(line)
+                continue
+            key, value = line.split(":", 1)
+            key = key.strip()
+            value = value.strip()
+            if not key or not value:
+                free_parts.append(line)
+                continue
+            if key not in note_map:
+                note_map[key] = value
+        return note_map, free_parts
+
+    def pick_note_value(note_map: dict[str, str], *keys: str) -> str | None:
+        for key in keys:
+            value = note_map.get(key)
+            if value:
+                return value
+        return None
 
     workbook = Workbook()
     sheet = workbook.active
-    sheet.title = "assets"
-    headers = [
-        "ID",
-        "자산태그",
-        "자산명",
+    sheet.title = "현재_S2B(수정)"
+    template_headers = [
+        "고정자산번호",
+        "관리번호",
+        "번호",
+        "인터넷접점\n대상여부",
+        "자산소유",
+        "자산분류",
         "자산유형",
-        "재고 형태",
-        "상태",
-        "시리얼번호",
-        "모델번호",
-        "라이선스/플랜",
-        "구매일",
-        "구매금액",
-        "보증만료일",
-        "계약시작일",
-        "계약종료일",
-        "갱신주기",
-        "카테고리ID",
-        "벤더ID",
-        "위치ID",
+        "자산명",
+        "모델명",
+        "HOSTNAME",
+        "업무그룹",
+        "운영IP",
+        "기타IP",
+        "수량",
+        "수량기준",
+        "공제회담당",
+        "유지관리담당",
+        "임차",
+        "자산소유권",
+        "도입일\n(무상시작)",
+        "유상 시작일",
+        "유상 종료",
+        "유지보수상태",
+        "자산상태",
+        "위치",
+        "상세위치",
+        "RACK",
+        "제작사",
+        "도입사업명",
+        "도입금액",
+        "모/자 구분",
+        "EOS예정일",
+        "OS",
+        "SW Version",
+        "시리얼",
+        "CPU Model",
+        "CPU코어",
+        "메모리\n(최대)",
+        "메모리\n(사용)",
+        "메모리\n(최대뱅크)",
+        "메모리\n(사용뱅크)",
+        "디스크\n(최대)",
+        "디스크\n(사용)",
+        "NIC1IP",
+        "VIP1",
+        "MACHINE\nTYPE",
         "비고",
-        "등록일시",
+        "담당엔지니어",
+        "유지관리업체",
+        "사용용도",
     ]
-    sheet.append(headers)
+    extra_headers = ["ID", "카테고리ID", "위치ID", "업무그룹ID", "수량기준ID", "원본메모", "등록일시"]
+    sheet.append([*template_headers, *extra_headers])
     for a in assets:
-        sheet.append(
-            [
-                a.id,
-                a.asset_tag,
-                a.name,
-                a.asset_type,
-                a.stock_type.name if getattr(a, "stock_type", None) else None,
-                a.status.value if hasattr(a.status, "value") else str(a.status),
-                a.serial_number,
-                a.model_number,
-                a.license_plan,
-                a.purchase_date.isoformat() if a.purchase_date else None,
-                a.purchase_cost,
-                a.warranty_expiry.isoformat() if a.warranty_expiry else None,
-                a.contract_start_date.isoformat() if a.contract_start_date else None,
-                a.contract_end_date.isoformat() if a.contract_end_date else None,
-                a.renewal_cycle,
-                a.category_id,
-                a.vendor_id,
-                a.location_id,
-                a.notes,
-                a.created_at.isoformat() if a.created_at else None,
-            ]
-        )
+        note_map, free_parts = parse_structured_notes(a)
+        row = [
+            pick_note_value(note_map, "고정자산번호"),
+            a.asset_tag,
+            pick_note_value(note_map, "번호"),
+            pick_note_value(note_map, "인터넷접점대상여부", "인터넷접점 대상여부"),
+            pick_note_value(note_map, "자산소유"),
+            pick_note_value(note_map, "자산분류") or (a.category.name if getattr(a, "category", None) else None),
+            a.asset_type,
+            a.name,
+            a.model_number,
+            pick_note_value(note_map, "HOSTNAME"),
+            a.work_group.name if getattr(a, "work_group", None) else None,
+            pick_note_value(note_map, "운영IP"),
+            pick_note_value(note_map, "기타IP"),
+            pick_note_value(note_map, "수량"),
+            pick_note_value(note_map, "수량기준") or (a.stock_type.name if getattr(a, "stock_type", None) else None),
+            pick_note_value(note_map, "공제회담당"),
+            pick_note_value(note_map, "유지관리담당"),
+            pick_note_value(note_map, "임차") or a.renewal_cycle,
+            pick_note_value(note_map, "자산소유권"),
+            a.purchase_date.isoformat() if a.purchase_date else None,
+            a.contract_start_date.isoformat() if a.contract_start_date else None,
+            a.contract_end_date.isoformat() if a.contract_end_date else None,
+            pick_note_value(note_map, "유지보수상태"),
+            a.status.value if hasattr(a.status, "value") else str(a.status),
+            a.location.name if getattr(a, "location", None) else None,
+            pick_note_value(note_map, "상세위치"),
+            pick_note_value(note_map, "RACK"),
+            pick_note_value(note_map, "제작사"),
+            pick_note_value(note_map, "도입사업명"),
+            a.purchase_cost,
+            pick_note_value(note_map, "모/자 구분"),
+            a.warranty_expiry.isoformat() if a.warranty_expiry else None,
+            pick_note_value(note_map, "OS"),
+            pick_note_value(note_map, "SW Version") or a.license_plan,
+            a.serial_number,
+            pick_note_value(note_map, "CPU Model"),
+            pick_note_value(note_map, "CPU코어"),
+            pick_note_value(note_map, "메모리(최대)"),
+            pick_note_value(note_map, "메모리(사용)"),
+            pick_note_value(note_map, "메모리(최대뱅크)"),
+            pick_note_value(note_map, "메모리(사용뱅크)"),
+            pick_note_value(note_map, "디스크(최대)"),
+            pick_note_value(note_map, "디스크(사용)"),
+            pick_note_value(note_map, "NIC1IP"),
+            pick_note_value(note_map, "VIP1"),
+            pick_note_value(note_map, "MACHINE TYPE"),
+            pick_note_value(note_map, "비고"),
+            pick_note_value(note_map, "담당엔지니어"),
+            pick_note_value(note_map, "유지관리업체"),
+            pick_note_value(note_map, "사용용도"),
+            a.id,
+            a.category_id,
+            a.location_id,
+            a.work_group_id,
+            a.stock_type_id,
+            " | ".join(free_parts) if free_parts else a.notes,
+            a.created_at.isoformat() if a.created_at else None,
+        ]
+        sheet.append(row)
+
+    total_columns = len(template_headers) + len(extra_headers)
+    last_row = sheet.max_row
+    last_col_letter = get_column_letter(total_columns)
+
+    header_fill = PatternFill("solid", fgColor="1F4E78")
+    extra_header_fill = PatternFill("solid", fgColor="44546A")
+    header_font = Font(color="FFFFFF", bold=True)
+    body_font = Font(color="1F2937")
+    center_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    left_alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    thin_border = Border(
+        left=Side(style="thin", color="D1D5DB"),
+        right=Side(style="thin", color="D1D5DB"),
+        top=Side(style="thin", color="D1D5DB"),
+        bottom=Side(style="thin", color="D1D5DB"),
+    )
+
+    # Header styling.
+    for col_idx in range(1, total_columns + 1):
+        cell = sheet.cell(row=1, column=col_idx)
+        cell.fill = header_fill if col_idx <= len(template_headers) else extra_header_fill
+        cell.font = header_font
+        cell.alignment = center_alignment
+        cell.border = thin_border
+    sheet.row_dimensions[1].height = 28
+
+    # Body styling and zebra rows.
+    zebra_fill = PatternFill("solid", fgColor="F8FBFF")
+    tone_fill_map = {
+        "default": PatternFill("solid", fgColor="F3F4F6"),
+        "info": PatternFill("solid", fgColor="E0F2FE"),
+        "success": PatternFill("solid", fgColor="E8F5E9"),
+        "warning": PatternFill("solid", fgColor="FFF8E1"),
+        "danger": PatternFill("solid", fgColor="FFEBEE"),
+    }
+    status_tone_map = {
+        row.name: crud._asset_status_effective_badge_tone(row)
+        for row in db.query(models.AssetStatusRef).order_by(models.AssetStatusRef.sort_order.asc(), models.AssetStatusRef.id.asc()).all()
+    }
+    status_col_idx = template_headers.index("자산상태") + 1
+    for row_idx in range(2, last_row + 1):
+        is_zebra = row_idx % 2 == 0
+        for col_idx in range(1, total_columns + 1):
+            cell = sheet.cell(row=row_idx, column=col_idx)
+            cell.font = body_font
+            cell.alignment = left_alignment
+            cell.border = thin_border
+            if is_zebra:
+                cell.fill = zebra_fill
+        status_value = str(sheet.cell(row=row_idx, column=status_col_idx).value or "").strip()
+        status_tone = status_tone_map.get(status_value)
+        if status_tone in tone_fill_map:
+            status_cell = sheet.cell(row=row_idx, column=status_col_idx)
+            status_cell.fill = tone_fill_map[status_tone]
+            status_cell.font = Font(color="111827", bold=True)
+            status_cell.alignment = center_alignment
+
+    # Number/date formatting.
+    date_headers = {"도입일\n(무상시작)", "유상 시작일", "유상 종료", "EOS예정일"}
+    money_col_idx = template_headers.index("도입금액") + 1
+    date_col_indexes = [idx + 1 for idx, name in enumerate(template_headers) if name in date_headers]
+    for row_idx in range(2, last_row + 1):
+        sheet.cell(row=row_idx, column=money_col_idx).number_format = '#,##0'
+        for col_idx in date_col_indexes:
+            sheet.cell(row=row_idx, column=col_idx).number_format = "yyyy-mm-dd"
+
+    # Auto-filter / freeze.
+    sheet.auto_filter.ref = f"A1:{last_col_letter}{last_row}"
+    sheet.freeze_panes = "A2"
+
+    # Column width optimization.
+    width_overrides = {
+        "A": 14,  # 고정자산번호
+        "B": 14,  # 관리번호
+        "H": 24,  # 자산명
+        "Y": 14,  # 위치
+        "AZ": 16,  # 등록일시
+    }
+    for col_idx in range(1, total_columns + 1):
+        col_letter = get_column_letter(col_idx)
+        if col_letter in width_overrides:
+            sheet.column_dimensions[col_letter].width = width_overrides[col_letter]
+            continue
+        max_len = 0
+        for row_idx in range(1, min(last_row, 300) + 1):
+            value = sheet.cell(row=row_idx, column=col_idx).value
+            if value is None:
+                continue
+            max_len = max(max_len, len(str(value)))
+        sheet.column_dimensions[col_letter].width = min(max(10, max_len + 2), 28)
 
     output = BytesIO()
     workbook.save(output)
@@ -1299,8 +2553,27 @@ def get_asset(asset_id: int, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/v1/assets/{asset_id}", response_model=schemas.AssetRead, tags=["Assets"])
-def update_asset(asset_id: int, payload: schemas.AssetUpdate, db: Session = Depends(get_db)):
-    return crud.update_asset(db, asset_id, payload)
+def update_asset(
+    asset_id: int,
+    payload: schemas.AssetUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
+    return crud.update_asset(
+        db,
+        asset_id,
+        payload,
+        changed_by=current_user.username,
+        source=request.url.path,
+        request_id=_request_id(request),
+    )
+
+
+@app.delete("/api/v1/assets/{asset_id}", status_code=204, tags=["Assets"])
+def delete_asset(asset_id: int, db: Session = Depends(get_db)):
+    crud.delete_asset(db, asset_id)
+    return Response(status_code=204)
 
 
 @app.get("/api/v1/assets/{asset_id}/history", response_model=list[schemas.AssetHistoryRead], tags=["Assets"])
@@ -1309,23 +2582,71 @@ def get_asset_history(asset_id: int, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/v1/assets/{asset_id}/memo", response_model=schemas.AssetRead, tags=["Assets"])
-def update_asset_memo(asset_id: int, payload: schemas.AssetMemoUpdate, db: Session = Depends(get_db)):
-    return crud.update_asset_memo(db, asset_id, payload.notes)
+def update_asset_memo(
+    asset_id: int,
+    payload: schemas.AssetMemoUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
+    return crud.update_asset_memo(
+        db,
+        asset_id,
+        payload.notes,
+        changed_by=current_user.username,
+        source=request.url.path,
+        request_id=_request_id(request),
+    )
 
 
 @app.post("/api/v1/assets/{asset_id}/assign", response_model=schemas.AssignmentRead, tags=["Assets"])
-def assign_asset(asset_id: int, payload: schemas.AssignmentCreate, db: Session = Depends(get_db)):
-    return crud.assign_asset(db, asset_id, payload)
+def assign_asset(
+    asset_id: int,
+    payload: schemas.AssignmentCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
+    return crud.assign_asset(
+        db,
+        asset_id,
+        payload,
+        changed_by=current_user.username,
+        source=request.url.path,
+        request_id=_request_id(request),
+    )
 
 
 @app.post("/api/v1/assets/{asset_id}/checkin", response_model=schemas.AssignmentRead, tags=["Assets"])
-def checkin_asset(asset_id: int, db: Session = Depends(get_db)):
-    return crud.checkin_asset(db, asset_id)
+def checkin_asset(
+    asset_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
+    return crud.checkin_asset(
+        db,
+        asset_id,
+        changed_by=current_user.username,
+        source=request.url.path,
+        request_id=_request_id(request),
+    )
 
 
 @app.post("/api/v1/licenses", response_model=schemas.LicenseRead, tags=["Licenses"])
-def create_license(payload: schemas.LicenseCreate, db: Session = Depends(get_db)):
-    return crud.create_license(db, payload)
+def create_license(
+    payload: schemas.LicenseCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
+    return crud.create_license(
+        db,
+        payload,
+        changed_by=current_user.username,
+        source=request.url.path,
+        request_id=_request_id(request),
+    )
 
 
 @app.get("/api/v1/licenses", response_model=list[schemas.LicenseRead], tags=["Licenses"])
@@ -1348,8 +2669,21 @@ def get_license(license_id: int, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/v1/licenses/{license_id}", response_model=schemas.LicenseRead, tags=["Licenses"])
-def update_license(license_id: int, payload: schemas.LicenseUpdate, db: Session = Depends(get_db)):
-    return crud.update_license(db, license_id, payload)
+def update_license(
+    license_id: int,
+    payload: schemas.LicenseUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
+    return crud.update_license(
+        db,
+        license_id,
+        payload,
+        changed_by=current_user.username,
+        source=request.url.path,
+        request_id=_request_id(request),
+    )
 
 
 @app.get("/api/v1/licenses/{license_id}/history", response_model=list[schemas.LicenseHistoryRead], tags=["Licenses"])
@@ -1358,8 +2692,21 @@ def get_license_history(license_id: int, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/v1/licenses/{license_id}/memo", response_model=schemas.LicenseRead, tags=["Licenses"])
-def update_license_memo(license_id: int, payload: schemas.LicenseMemoUpdate, db: Session = Depends(get_db)):
-    return crud.update_license_memo(db, license_id, payload.notes)
+def update_license_memo(
+    license_id: int,
+    payload: schemas.LicenseMemoUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.AppUser = Depends(get_current_user),
+):
+    return crud.update_license_memo(
+        db,
+        license_id,
+        payload.notes,
+        changed_by=current_user.username,
+        source=request.url.path,
+        request_id=_request_id(request),
+    )
 
 
 @app.get("/api/v1/dashboard/summary", response_model=schemas.DashboardSummary, tags=["Dashboard"])
@@ -1369,4 +2716,18 @@ def get_dashboard_summary(db: Session = Depends(get_db)):
 
 @app.get("/api/v1/dashboard/monitor", response_model=schemas.DashboardMonitor, tags=["Dashboard"])
 def get_dashboard_monitor(db: Session = Depends(get_db)):
-    return crud.dashboard_monitor(db)
+    return crud.dashboard_monitor(db, risk_weights=_get_dashboard_risk_weights(db))
+
+
+@app.get("/api/v1/dashboard/risk-weights", response_model=schemas.DashboardRiskWeightsRead, tags=["Dashboard"])
+def get_dashboard_risk_weights(db: Session = Depends(get_db)):
+    return _get_dashboard_risk_weights(db)
+
+
+@app.patch("/api/v1/dashboard/risk-weights", response_model=schemas.DashboardRiskWeightsRead, tags=["Dashboard"])
+def update_dashboard_risk_weights(
+    payload: schemas.DashboardRiskWeightsUpdate,
+    _: models.AppUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return _save_dashboard_risk_weights(db, payload.model_dump(exclude_unset=True, exclude_none=True))

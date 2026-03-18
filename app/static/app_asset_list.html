@@ -3,16 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ITAM 콘솔 · 자산 조회</title>
-    <link rel="stylesheet" href="/static/console.css" />
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260318c" />
+    <link rel="apple-touch-icon" href="/static/favicon.svg?v=20260318c" />
+    <title>NovaSphere Asset Suite · 자산 조회</title>
+    <link rel="stylesheet" href="/static/console.css?v=20260318b" />
   </head>
   <body data-page="asset-list">
     <div class="console-layout">
       <aside class="sidebar">
-        <div class="brand">🧭 ITAM Console</div>
+        <div class="brand"><span class="brand-badge" aria-hidden="true"><img src="/static/favicon.svg?v=20260318c" alt="" /></span><span class="brand-copy"><strong>NovaSphere</strong><small>Asset Suite</small></span></div>
         <nav class="nav-group">
           <a class="nav-link" href="/landing">🏠 처음 페이지</a>
           <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference-groups" href="/app/reference-groups">🗂 기준정보 그룹 관리</a>
           <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
           <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
           <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
@@ -28,7 +31,7 @@
         <section class="page-header">
           <div>
             <h1>자산 조회</h1>
-            <div class="page-sub">검색, 필터, 정렬, 메모 확인/수정을 수행합니다.</div>
+            <div class="page-sub">검색, 필터, 정렬을 수행합니다.</div>
           </div>
           <div class="action-row">
             <a class="button-link" href="/app/assets/new">➕ 자산 등록</a>
@@ -37,35 +40,41 @@
           </div>
         </section>
         <section class="card">
-          <div class="filter-row">
-            <input id="assetSearchInput" placeholder="검색어 (태그/자산명/시리얼/모델/메모)" />
-            <select id="assetTypeFilter"><option value="">전체 자산유형</option></select>
-            <select id="assetStatusFilter"><option value="">전체 상태</option></select>
-            <select id="assetCategoryFilter"><option value="">전체 카테고리</option></select>
-            <select id="assetVendorFilter"><option value="">전체 벤더</option></select>
-            <select id="assetLocationFilter"><option value="">전체 위치</option></select>
-            <select id="assetStockTypeFilter"><option value="">전체 재고형태</option></select>
-            <select id="assetSortBySelect">
-              <option value="id">정렬: ID</option>
-              <option value="asset_tag">정렬: 태그</option>
-              <option value="name">정렬: 자산명</option>
-              <option value="asset_type">정렬: 유형</option>
-              <option value="status">정렬: 상태</option>
-              <option value="purchase_date">정렬: 구매일</option>
-              <option value="purchase_cost">정렬: 구매금액</option>
-              <option value="contract_end_date">정렬: 계약만료일</option>
-              <option value="created_at">정렬: 등록일</option>
-            </select>
-            <select id="assetSortOrderSelect">
-              <option value="desc">내림차순</option>
-              <option value="asc">오름차순</option>
-            </select>
+          <div class="asset-filter-panel">
+            <div class="asset-filter-main">
+              <input id="assetSearchInput" placeholder="검색어 (자산번호/관리번호/자산명/시리얼/모델/벤더)" />
+              <select id="assetTypeFilter"><option value="">자산유형</option></select>
+              <select id="assetStatusFilter"><option value="">자산상태</option></select>
+              <select id="assetCategoryFilter"><option value="">자산분류</option></select>
+              <select id="assetOwnershipFilter"><option value="">자산소유</option></select>
+            </div>
+            <div class="asset-filter-toolbar">
+              <div class="asset-result-count" id="assetResultCount">조회 결과 0건</div>
+              <select id="assetPageSizeSelect" class="asset-page-size">
+                <option value="25">25개씩</option>
+                <option value="50" selected>50개씩</option>
+                <option value="100">100개씩</option>
+                <option value="all">전체</option>
+              </select>
+              <button type="button" class="ghost" id="assetPagePrevBtn">이전</button>
+              <div class="asset-page-info" id="assetPageInfo">1 / 1</div>
+              <button type="button" class="ghost" id="assetPageNextBtn">다음</button>
+              <button type="button" class="ghost" id="assetFilterToggleBtn">상세 필터 열기</button>
+              <button type="button" class="ghost" id="assetFilterResetBtn">필터 초기화</button>
+            </div>
+            <div class="asset-filter-advanced hidden" id="assetAdvancedFilters">
+              <select id="assetVendorFilter"><option value="">벤더</option></select>
+              <select id="assetOwnershipRefFilter"><option value="">자산소유권</option></select>
+              <select id="assetLocationFilter"><option value="">위치</option></select>
+              <select id="assetWorkGroupFilter"><option value="">업무그룹</option></select>
+              <select id="assetStockTypeFilter"><option value="">수량기준</option></select>
+            </div>
           </div>
           <div class="table-wrap">
-            <table>
+            <table class="asset-list-table">
               <thead>
                 <tr>
-                  <th>ID</th><th>Tag</th><th>자산명</th><th>유형</th><th>상태</th><th>플랜/라이선스</th><th>계약만료</th><th>카테고리</th><th>벤더</th><th>위치</th><th>메모</th><th>작업</th>
+                  <th id="assetThFixedAsset">자산번호</th><th id="assetThAssetTag">관리번호</th><th id="assetThName">자산명</th><th id="assetThSerial">시리얼</th><th id="assetThModel">모델</th><th id="assetThType">자산유형</th><th id="assetThStatus">자산상태</th><th id="assetThCategory">자산분류</th><th id="assetThVendor">벤더</th><th id="assetThOwnershipRef">자산소유권</th><th id="assetThOwnership">자산소유</th><th id="assetThLocation">위치</th><th id="assetThWorkGroup">업무그룹</th><th id="assetThStockType">수량기준</th><th>작업</th>
                 </tr>
               </thead>
               <tbody id="assetTableBody"></tbody>
@@ -77,6 +86,7 @@
     <div id="assetMemoModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="assetMemoTitle">
       <div class="modal-backdrop" data-close="1"></div>
       <div class="modal-dialog">
+        <button type="button" class="modal-close-x" data-close="1" aria-label="닫기">✕</button>
         <h3 id="assetMemoTitle">자산 메모</h3>
         <form id="assetMemoForm" class="modal-form">
           <textarea id="assetMemoInput" rows="6" placeholder="메모를 입력하세요. 비워두고 저장하면 삭제됩니다."></textarea>
@@ -90,6 +100,7 @@
     <div id="assetDetailModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="assetDetailTitle">
       <div class="modal-backdrop" data-close-detail="1"></div>
       <div class="modal-dialog report-modal">
+        <button type="button" class="modal-close-x" id="assetDetailCloseXBtn" aria-label="닫기">✕</button>
         <h3 id="assetDetailTitle">자산 상세정보 보고서</h3>
         <div id="assetDetailBody" class="detail-grid"></div>
         <div class="modal-actions">
@@ -101,26 +112,68 @@
     <div id="assetEditModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="assetEditTitle">
       <div class="modal-backdrop" data-close-edit="1"></div>
       <div class="modal-dialog report-modal">
+        <button type="button" class="modal-close-x" id="assetEditCloseBtn" aria-label="닫기">✕</button>
         <h3 id="assetEditTitle">자산 정보 수정</h3>
         <form id="assetEditForm" class="grid-form">
-          <div class="field-with-label"><label class="field-label">자산 태그</label><input id="editAssetTag" name="asset_tag" required /></div>
-          <div class="field-with-label"><label class="field-label">자산명</label><input id="editAssetName" name="name" required /></div>
-          <div class="field-with-label"><label class="field-label">자산 유형 (기준정보)</label><select id="editAssetType" name="asset_type"></select></div>
-          <div class="field-with-label"><label class="field-label">시리얼 번호</label><input id="editSerialNumber" name="serial_number" /></div>
-          <div class="field-with-label"><label class="field-label">모델 번호</label><input id="editModelNumber" name="model_number" /></div>
-          <div class="field-with-label"><label class="field-label">라이선스/플랜명</label><input id="editLicensePlan" name="license_plan" /></div>
-          <div class="field-with-label"><label class="field-label">구매일</label><input id="editPurchaseDate" name="purchase_date" type="date" /></div>
-          <div class="field-with-label"><label class="field-label">구매 금액</label><input id="editPurchaseCost" name="purchase_cost" type="number" step="0.01" /></div>
-          <div class="field-with-label"><label class="field-label">보증 만료일</label><input id="editWarrantyExpiry" name="warranty_expiry" type="date" /></div>
-          <div class="field-with-label"><label class="field-label">계약 시작일</label><input id="editContractStartDate" name="contract_start_date" type="date" /></div>
-          <div class="field-with-label"><label class="field-label">계약 종료일</label><input id="editContractEndDate" name="contract_end_date" type="date" /></div>
-          <div class="field-with-label"><label class="field-label">갱신주기</label><select id="editRenewalCycle" name="renewal_cycle"></select></div>
-          <div class="field-with-label"><label class="field-label">자산 상태</label><select id="editAssetStatus" name="status"></select></div>
-          <div class="field-with-label"><label class="field-label">카테고리 (기준정보)</label><select id="editCategoryId" name="category_id"></select></div>
-          <div class="field-with-label"><label class="field-label">벤더 (기준정보)</label><select id="editVendorId" name="vendor_id"></select></div>
-          <div class="field-with-label"><label class="field-label">위치 (기준정보)</label><select id="editLocationId" name="location_id"></select></div>
-          <div class="field-with-label"><label class="field-label">재고 형태 (기준정보)</label><select id="editStockTypeId" name="stock_type_id"></select></div>
-          <div class="field-with-label"><label class="field-label">메모</label><textarea id="editNotes" name="notes" rows="4"></textarea></div>
+          <div class="form-section-title">기본 식별 정보</div>
+          <div class="field-with-label"><label class="field-label" for="editFixedAssetNumber">고정자산번호</label><input id="editFixedAssetNumber" name="fixed_asset_number" /></div>
+          <div class="field-with-label"><label class="field-label" for="editAssetTag">관리번호</label><input id="editAssetTag" name="asset_tag" /></div>
+          <div class="field-with-label"><label class="field-label" for="editLineNo">번호</label><input id="editLineNo" name="line_no" /></div>
+          <div class="field-with-label"><label class="field-label" for="editInternetContactRef">인터넷접점 대상여부</label><select id="editInternetContactRef" name="internet_contact_ref"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editAssetOwnership">자산소유(기준정보)</label><select id="editAssetOwnership" name="asset_ownership"><option value="">자산소유</option></select></div>
+          <div class="field-with-label"><label class="field-label" for="editCategoryId">자산분류 (기준정보)</label><select id="editCategoryId" name="category_id"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editAssetType">자산유형 (기준정보)</label><select id="editAssetType" name="asset_type"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editAssetName">자산명</label><input id="editAssetName" name="name" /></div>
+          <div class="field-with-label"><label class="field-label" for="editModelNumber">모델명</label><input id="editModelNumber" name="model_number" /></div>
+          <div class="field-with-label"><label class="field-label" for="editHostname">HOSTNAME</label><input id="editHostname" name="hostname" /></div>
+
+          <div class="form-section-title">운영/네트워크 정보</div>
+          <div class="field-with-label"><label class="field-label" for="editWorkGroupId">업무그룹 (기준정보)</label><select id="editWorkGroupId" name="work_group_id"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editOperatingIp">운영IP</label><input id="editOperatingIp" name="operating_ip" /></div>
+          <div class="field-with-label"><label class="field-label" for="editOtherIp">기타IP</label><input id="editOtherIp" name="other_ip" /></div>
+          <div class="field-with-label"><label class="field-label" for="editQuantity">수량</label><input id="editQuantity" name="quantity" /></div>
+          <div class="field-with-label"><label class="field-label" for="editStockTypeId">수량기준 (기준정보)</label><select id="editStockTypeId" name="stock_type_id"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editUnionManager">공제회담당</label><input id="editUnionManager" name="union_manager" /></div>
+          <div class="field-with-label"><label class="field-label" for="editMaintenanceManager">유지관리담당</label><input id="editMaintenanceManager" name="maintenance_manager" /></div>
+          <div class="field-with-label"><label class="field-label" for="editRenewalCycle">임차 (기준정보)</label><select id="editRenewalCycle" name="renewal_cycle"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editOwnershipRef">자산소유권 (기준정보)</label><select id="editOwnershipRef" name="ownership_ref"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editVendorId">벤더 (기준정보)</label><select id="editVendorId" name="vendor_id"></select></div>
+
+          <div class="form-section-title">계약/상태 정보</div>
+          <div class="field-with-label"><label class="field-label" for="editPurchaseDate">도입일 (무상시작)</label><input id="editPurchaseDate" name="purchase_date" type="date" /></div>
+          <div class="field-with-label"><label class="field-label" for="editContractStartDate">유상 시작일</label><input id="editContractStartDate" name="contract_start_date" type="date" /></div>
+          <div class="field-with-label"><label class="field-label" for="editContractEndDate">유상 종료</label><input id="editContractEndDate" name="contract_end_date" type="date" /></div>
+          <div class="field-with-label"><label class="field-label" for="editMaintenanceStatus">유지보수상태</label><input id="editMaintenanceStatus" name="maintenance_status" /></div>
+          <div class="field-with-label"><label class="field-label" for="editAssetStatus">자산상태 (기준정보)</label><select id="editAssetStatus" name="status"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editLocationId">위치 (기준정보)</label><select id="editLocationId" name="location_id"></select></div>
+          <div class="field-with-label"><label class="field-label" for="editLocationDetail">상세위치</label><input id="editLocationDetail" name="location_detail" /></div>
+          <div class="field-with-label"><label class="field-label" for="editRack">RACK</label><input id="editRack" name="rack" /></div>
+          <div class="field-with-label"><label class="field-label" for="editManufacturer">제작사</label><input id="editManufacturer" name="manufacturer" /></div>
+          <div class="field-with-label"><label class="field-label" for="editProjectName">도입사업명</label><input id="editProjectName" name="project_name" /></div>
+          <div class="field-with-label"><label class="field-label" for="editPurchaseCost">도입금액</label><input id="editPurchaseCost" name="purchase_cost" type="number" step="0.01" /></div>
+          <div class="field-with-label"><label class="field-label" for="editParentChildType">모/자 구분</label><input id="editParentChildType" name="parent_child_type" /></div>
+          <div class="field-with-label"><label class="field-label" for="editWarrantyExpiry">EOS예정일</label><input id="editWarrantyExpiry" name="warranty_expiry" type="date" /></div>
+
+          <div class="form-section-title">시스템 상세 정보</div>
+          <div class="field-with-label"><label class="field-label" for="editOsName">OS</label><input id="editOsName" name="os_name" /></div>
+          <div class="field-with-label"><label class="field-label" for="editSwVersion">SW Version</label><input id="editSwVersion" name="sw_version" /></div>
+          <div class="field-with-label"><label class="field-label" for="editSerialNumber">시리얼</label><input id="editSerialNumber" name="serial_number" /></div>
+          <div class="field-with-label"><label class="field-label" for="editCpuModel">CPU Model</label><input id="editCpuModel" name="cpu_model" /></div>
+          <div class="field-with-label"><label class="field-label" for="editCpuCore">CPU코어</label><input id="editCpuCore" name="cpu_core" /></div>
+          <div class="field-with-label"><label class="field-label" for="editMemoryMax">메모리(최대)</label><input id="editMemoryMax" name="memory_max" /></div>
+          <div class="field-with-label"><label class="field-label" for="editMemoryUsed">메모리(사용)</label><input id="editMemoryUsed" name="memory_used" /></div>
+          <div class="field-with-label"><label class="field-label" for="editMemoryBankMax">메모리(최대뱅크)</label><input id="editMemoryBankMax" name="memory_bank_max" /></div>
+          <div class="field-with-label"><label class="field-label" for="editMemoryBankUsed">메모리(사용뱅크)</label><input id="editMemoryBankUsed" name="memory_bank_used" /></div>
+          <div class="field-with-label"><label class="field-label" for="editDiskMax">디스크(최대)</label><input id="editDiskMax" name="disk_max" /></div>
+          <div class="field-with-label"><label class="field-label" for="editDiskUsed">디스크(사용)</label><input id="editDiskUsed" name="disk_used" /></div>
+          <div class="field-with-label"><label class="field-label" for="editNic1Ip">NIC1IP</label><input id="editNic1Ip" name="nic1_ip" /></div>
+          <div class="field-with-label"><label class="field-label" for="editVip1">VIP1</label><input id="editVip1" name="vip1" /></div>
+          <div class="field-with-label"><label class="field-label" for="editMachineType">MACHINE TYPE</label><input id="editMachineType" name="machine_type" /></div>
+          <div class="field-with-label"><label class="field-label" for="editRemark">비고</label><input id="editRemark" name="remark" /></div>
+          <div class="field-with-label"><label class="field-label" for="editEngineer">담당엔지니어</label><input id="editEngineer" name="engineer" /></div>
+          <div class="field-with-label align-top-field"><label class="field-label" for="editMaintenanceCompany">유지관리업체</label><input id="editMaintenanceCompany" name="maintenance_company" /></div>
+          <div class="field-with-label align-top-field"><label class="field-label" for="editUsagePurpose">사용용도</label><input id="editUsagePurpose" name="usage_purpose" /></div>
+          <div class="field-with-label"><label class="field-label" for="editNotesInput">메모</label><textarea id="editNotesInput" name="notes_input" rows="4"></textarea></div>
           <div class="asset-edit-actions">
             <button type="submit">💾 변경 저장</button>
             <button type="button" class="ghost" id="assetEditCancelBtn">취소</button>
@@ -131,6 +184,7 @@
     <div id="assetHistoryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="assetHistoryTitle">
       <div class="modal-backdrop" data-close-history="1"></div>
       <div class="modal-dialog report-modal">
+        <button type="button" class="modal-close-x" data-close-history="1" aria-label="닫기">✕</button>
         <h3 id="assetHistoryTitle">자산 변경 이력</h3>
         <div class="table-wrap">
           <table>
@@ -144,6 +198,9 @@
       </div>
     </div>
     <div id="toast" class="toast hidden"></div>
-    <script src="/static/console.js"></script>
+    <script src="/static/console.common.js?v=20260318b"></script>
+    <script src="/static/console.js?v=20260318b"></script>
+    <script src="/static/console.assets.js?v=20260318b"></script>
+    <script src="/static/console.page.js?v=20260318b"></script>
   </body>
 </html>

@@ -31,3 +31,4 @@ env/
 
 # Docker local volumes/temp
 *.pid
+tests/test_suite.db

@@ -3,16 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ITAM 콘솔 · 라이선스 등록</title>
-    <link rel="stylesheet" href="/static/console.css" />
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260318c" />
+    <link rel="apple-touch-icon" href="/static/favicon.svg?v=20260318c" />
+    <title>NovaSphere Asset Suite · 라이선스 등록</title>
+    <link rel="stylesheet" href="/static/console.css?v=20260318b" />
   </head>
   <body data-page="license-create">
     <div class="console-layout">
       <aside class="sidebar">
-        <div class="brand">🧭 ITAM Console</div>
+        <div class="brand"><span class="brand-badge" aria-hidden="true"><img src="/static/favicon.svg?v=20260318c" alt="" /></span><span class="brand-copy"><strong>NovaSphere</strong><small>Asset Suite</small></span></div>
         <nav class="nav-group">
           <a class="nav-link" href="/landing">🏠 처음 페이지</a>
           <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference-groups" href="/app/reference-groups">🗂 기준정보 그룹 관리</a>
           <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
           <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
           <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
@@ -93,6 +96,8 @@
       </main>
     </div>
     <div id="toast" class="toast hidden"></div>
-    <script src="/static/console.js"></script>
+    <script src="/static/console.common.js?v=20260318b"></script>
+    <script src="/static/console.js?v=20260318b"></script>
+    <script src="/static/console.page.js?v=20260318b"></script>
   </body>
 </html>

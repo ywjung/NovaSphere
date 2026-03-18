@@ -2,6 +2,7 @@ services:
   db:
     image: postgres:16
     container_name: itam-db
+    restart: unless-stopped
     environment:
       POSTGRES_DB: itam
       POSTGRES_USER: itam
@@ -17,15 +18,39 @@ services:
   api:
     build: .
     container_name: itam-api
+    restart: unless-stopped
     environment:
-      APP_NAME: ITAM API
-      APP_ENV: production
-      DATABASE_URL: postgresql+psycopg2://itam:itam@db:5432/itam
+      APP_NAME: ${APP_NAME:-ITAM API}
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg2://itam:itam@db:5432/itam}
+      AUTH_USERNAME: ${AUTH_USERNAME:-admin}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:-change-this-admin-password-please}
+      AUTH_DISPLAY_NAME: ${AUTH_DISPLAY_NAME:-시스템 관리자}
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-change-this-to-a-long-random-secret-key-min-32-chars}
+      SESSION_TTL_MINUTES: ${SESSION_TTL_MINUTES:-8}
+      ENFORCE_SECURE_DEFAULTS: ${ENFORCE_SECURE_DEFAULTS:-true}
+      SEED_REFERENCES_ON_STARTUP: ${SEED_REFERENCES_ON_STARTUP:-false}
+      FORCE_SECURE_COOKIES: ${FORCE_SECURE_COOKIES:-false}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-20}
+      LOGIN_MAX_ATTEMPTS: ${LOGIN_MAX_ATTEMPTS:-5}
+      LOGIN_ATTEMPT_WINDOW_SECONDS: ${LOGIN_ATTEMPT_WINDOW_SECONDS:-300}
+      LOGIN_LOCKOUT_SECONDS: ${LOGIN_LOCKOUT_SECONDS:-600}
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     ports:
       - "8899:8000"
 
 volumes:
   itam-db-data:
+    name: ${ITAM_DB_DATA_VOLUME:-itam_itam-db-data}

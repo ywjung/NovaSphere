@@ -2,8 +2,26 @@ from datetime import date, datetime
 from typing import Any
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
+ReferenceTone = Literal["default", "info", "success", "warning", "danger"]
+AssetStatusSystemKey = Literal["in_stock", "assigned", "maintenance", "retired", "disposed"]
+StockTypeSystemKey = Literal["in_stock", "assigned", "maintenance", "retired", "disposed"]
+AssetFieldDataType = Literal["text", "date", "number", "reference", "multiline"]
+AssetFieldInputType = Literal["text", "date", "number", "select", "textarea"]
+AssetFieldStorageKind = Literal["column", "meta"]
+AssetFieldOptionsSource = Literal[
+    "none",
+    "asset_types",
+    "asset_statuses",
+    "renewal_cycles",
+    "categories",
+    "vendors",
+    "locations",
+    "work_groups",
+    "stock_types",
+    "custom_reference_items",
+]
 
 
 class CategoryCreate(BaseModel):
@@ -16,8 +34,7 @@ class CategoryRead(CategoryCreate):
     sort_order: int
     usage_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class VendorCreate(BaseModel):
@@ -31,8 +48,7 @@ class VendorRead(VendorCreate):
     sort_order: int
     usage_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LocationCreate(BaseModel):
@@ -45,13 +61,53 @@ class LocationRead(LocationCreate):
     sort_order: int
     usage_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WorkGroupCreate(BaseModel):
+    name: str
+    description: str | None = None
+
+
+class WorkGroupRead(WorkGroupCreate):
+    id: int
+    sort_order: int
+    usage_count: int = 0
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CustomReferenceTabCreate(BaseModel):
+    name: str
+
+
+class CustomReferenceTabRead(CustomReferenceTabCreate):
+    id: int
+    key: str
+    sort_order: int
+    item_count: int = 0
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CustomReferenceItemCreate(BaseModel):
+    name: str
+    description: str | None = None
+
+
+class CustomReferenceItemRead(CustomReferenceItemCreate):
+    id: int
+    tab_id: int
+    sort_order: int
+    usage_count: int = 0
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class StockTypeCreate(BaseModel):
     name: str
     description: str | None = None
+    system_key: StockTypeSystemKey | None = None
 
 
 class StockTypeRead(StockTypeCreate):
@@ -59,8 +115,7 @@ class StockTypeRead(StockTypeCreate):
     sort_order: int
     usage_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AssetTypeCreate(BaseModel):
@@ -73,13 +128,14 @@ class AssetTypeRead(AssetTypeCreate):
     sort_order: int
     usage_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AssetStatusCreate(BaseModel):
     name: str
     description: str | None = None
+    system_key: AssetStatusSystemKey | None = None
+    badge_tone: ReferenceTone = "default"
 
 
 class AssetStatusRead(AssetStatusCreate):
@@ -87,8 +143,7 @@ class AssetStatusRead(AssetStatusCreate):
     sort_order: int
     usage_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class RenewalCycleCreate(BaseModel):
@@ -101,14 +156,13 @@ class RenewalCycleRead(RenewalCycleCreate):
     sort_order: int
     usage_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LicenseStatusCreate(BaseModel):
     name: str
     description: str | None = None
-    badge_tone: Literal["default", "info", "success", "warning", "danger"] = "info"
+    badge_tone: ReferenceTone = "info"
 
 
 class LicenseStatusRead(LicenseStatusCreate):
@@ -116,43 +170,93 @@ class LicenseStatusRead(LicenseStatusCreate):
     sort_order: int
     usage_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssetFieldAliasRead(BaseModel):
+    id: int
+    alias: str
+    source: str
+    sort_order: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssetFieldDefinitionBase(BaseModel):
+    label: str
+    description: str | None = None
+    section_key: str = "general"
+    data_type: AssetFieldDataType = "text"
+    input_type: AssetFieldInputType = "text"
+    storage_kind: AssetFieldStorageKind = "meta"
+    column_name: str | None = None
+    meta_key: str | None = None
+    options_source: AssetFieldOptionsSource = "none"
+    options_source_key: str | None = None
+    is_required: bool = False
+    is_unique: bool = False
+    is_searchable: bool = False
+    is_filterable: bool = False
+    is_list_column: bool = False
+    is_exportable: bool = True
+    is_importable: bool = True
+    is_active: bool = True
+    validation_rules: dict[str, Any] | None = None
+    ui_props: dict[str, Any] | None = None
+
+
+class AssetFieldDefinitionCreate(AssetFieldDefinitionBase):
+    field_key: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_:-]+$")
+
+
+class AssetFieldDefinitionUpdate(BaseModel):
+    label: str | None = None
+    description: str | None = None
+    section_key: str | None = None
+    data_type: AssetFieldDataType | None = None
+    input_type: AssetFieldInputType | None = None
+    storage_kind: AssetFieldStorageKind | None = None
+    column_name: str | None = None
+    meta_key: str | None = None
+    options_source: AssetFieldOptionsSource | None = None
+    options_source_key: str | None = None
+    is_required: bool | None = None
+    is_unique: bool | None = None
+    is_searchable: bool | None = None
+    is_filterable: bool | None = None
+    is_list_column: bool | None = None
+    is_exportable: bool | None = None
+    is_importable: bool | None = None
+    is_active: bool | None = None
+    validation_rules: dict[str, Any] | None = None
+    ui_props: dict[str, Any] | None = None
+
+
+class AssetFieldDefinitionRead(AssetFieldDefinitionCreate):
+    id: int
+    sort_order: int
+    is_system: bool
+    aliases: list[AssetFieldAliasRead] = []
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssetFieldDefinitionReorderRequest(BaseModel):
+    ids: list[int]
 
 
 class AssetCreate(BaseModel):
     asset_tag: str
+    fixed_asset_number: str | None = None
     name: str
-    asset_type: str = "하드웨어"
-    serial_number: str | None = None
-    model_number: str | None = None
-    license_plan: str | None = None
-    purchase_date: date | None = None
-    purchase_cost: float | None = None
-    warranty_expiry: date | None = None
-    contract_start_date: date | None = None
-    contract_end_date: date | None = None
-    renewal_cycle: str | None = None
-    status: str = "재고"
-    notes: str | None = None
-    category_id: int | None = None
-    vendor_id: int | None = None
-    location_id: int | None = None
-    stock_type_id: int | None = None
-
-
-class AssetRead(AssetCreate):
-    id: int
-    created_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
-class AssetUpdate(BaseModel):
-    asset_tag: str | None = None
-    name: str | None = None
     asset_type: str | None = None
+    asset_ownership: str | None = None
+    ownership_name: str | None = None
+    hostname: str | None = None
+    operating_ip: str | None = None
+    other_ip: str | None = None
+    manufacturer: str | None = None
+    maintenance_company: str | None = None
     serial_number: str | None = None
     model_number: str | None = None
     license_plan: str | None = None
@@ -164,9 +268,56 @@ class AssetUpdate(BaseModel):
     renewal_cycle: str | None = None
     status: str | None = None
     notes: str | None = None
+    asset_meta: dict[str, str] | None = None
     category_id: int | None = None
     vendor_id: int | None = None
     location_id: int | None = None
+    work_group_id: int | None = None
+    stock_type_id: int | None = None
+
+
+class AssetRead(AssetCreate):
+    id: int
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssetListPage(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    items: list[AssetRead]
+
+
+class AssetUpdate(BaseModel):
+    asset_tag: str | None = None
+    fixed_asset_number: str | None = None
+    name: str | None = None
+    asset_type: str | None = None
+    asset_ownership: str | None = None
+    ownership_name: str | None = None
+    hostname: str | None = None
+    operating_ip: str | None = None
+    other_ip: str | None = None
+    manufacturer: str | None = None
+    maintenance_company: str | None = None
+    serial_number: str | None = None
+    model_number: str | None = None
+    license_plan: str | None = None
+    purchase_date: date | None = None
+    purchase_cost: float | None = None
+    warranty_expiry: date | None = None
+    contract_start_date: date | None = None
+    contract_end_date: date | None = None
+    renewal_cycle: str | None = None
+    status: str | None = None
+    notes: str | None = None
+    asset_meta: dict[str, str] | None = None
+    category_id: int | None = None
+    vendor_id: int | None = None
+    location_id: int | None = None
+    work_group_id: int | None = None
     stock_type_id: int | None = None
 
 
@@ -174,6 +325,11 @@ class AssetHistoryRead(BaseModel):
     id: int
     asset_id: int
     changed_at: datetime
+    event_type: str
+    changed_by: str | None = None
+    source: str | None = None
+    comment: str | None = None
+    request_id: str | None = None
     changed_summary: str | None = None
     changes: dict[str, dict[str, Any]]
 
@@ -195,8 +351,7 @@ class AssignmentRead(BaseModel):
     checkout_at: datetime
     checkin_at: datetime | None = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AssetMemoUpdate(BaseModel):
@@ -225,8 +380,7 @@ class LicenseCreate(BaseModel):
 class LicenseRead(LicenseCreate):
     id: int
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LicenseUpdate(BaseModel):
@@ -248,6 +402,11 @@ class LicenseHistoryRead(BaseModel):
     id: int
     license_id: int
     changed_at: datetime
+    event_type: str
+    changed_by: str | None = None
+    source: str | None = None
+    comment: str | None = None
+    request_id: str | None = None
     changed_summary: str | None = None
     changes: dict[str, dict[str, Any]]
 
@@ -265,6 +424,7 @@ class DashboardCountItem(BaseModel):
     key: str
     label: str
     count: int
+    tone: str | None = None
 
 
 class DashboardDueItem(BaseModel):
@@ -279,6 +439,61 @@ class DashboardMonthlyPoint(BaseModel):
     count: int
 
 
+class DashboardHealthSummary(BaseModel):
+    score: int
+    tone: str
+    missing_critical: int
+    overdue_due_items: int
+    due_in_30_days: int
+
+
+class DashboardOperationalInsights(BaseModel):
+    average_purchase_age_years: float | None = None
+    contracts_due_90d: int
+    eos_due_90d: int
+    recent_assets_30d: int
+
+
+class DashboardDataQuality(BaseModel):
+    location_rate: int
+    work_group_rate: int
+    contract_end_rate: int
+    eos_rate: int
+    serial_rate: int
+    ownership_rate: int
+    missing_critical: int
+
+
+class DashboardRiskMetrics(BaseModel):
+    overdue_due_items: int
+    due_in_30_days: int
+    due_after_30_days: int
+    missing_critical: int
+    stale_assets: int
+    missing_ownership: int
+    location_concentration_pct: int
+    exposure_pct: int
+
+
+class DashboardRecentAssetItem(BaseModel):
+    id: int
+    fixed_asset_number: str | None = None
+    asset_tag: str
+    name: str
+    asset_type: str | None = None
+    status: str | None = None
+    created_at: datetime
+
+
+class DashboardRiskAssetItem(BaseModel):
+    id: int
+    score: int
+    name: str
+    asset_tag: str
+    status: str | None = None
+    reason: str
+
+
 class DashboardMonitor(BaseModel):
     summary: DashboardSummary
     status_distribution: list[DashboardCountItem]
@@ -287,12 +502,57 @@ class DashboardMonitor(BaseModel):
     top_locations: list[DashboardCountItem]
     due_soon: list[DashboardDueItem]
     monthly_registrations: list[DashboardMonthlyPoint]
+    health_summary: DashboardHealthSummary
+    operational_insights: DashboardOperationalInsights
+    data_quality: DashboardDataQuality
+    risk_metrics: DashboardRiskMetrics
+    recent_assets: list[DashboardRecentAssetItem]
+    risky_assets: list[DashboardRiskAssetItem]
+
+
+class DashboardRiskWeightsRead(BaseModel):
+    contract_overdue: int
+    contract_due_30d: int
+    eos_overdue: int
+    eos_due_30d: int
+    missing_location: int
+    missing_work_group: int
+    missing_serial: int
+    missing_model: int
+    missing_ownership: int
+    age_over_5y: int
+    retired_discount: int
+
+
+class DashboardRiskWeightsUpdate(BaseModel):
+    contract_overdue: int | None = Field(default=None, ge=0, le=100)
+    contract_due_30d: int | None = Field(default=None, ge=0, le=100)
+    eos_overdue: int | None = Field(default=None, ge=0, le=100)
+    eos_due_30d: int | None = Field(default=None, ge=0, le=100)
+    missing_location: int | None = Field(default=None, ge=0, le=100)
+    missing_work_group: int | None = Field(default=None, ge=0, le=100)
+    missing_serial: int | None = Field(default=None, ge=0, le=100)
+    missing_model: int | None = Field(default=None, ge=0, le=100)
+    missing_ownership: int | None = Field(default=None, ge=0, le=100)
+    age_over_5y: int | None = Field(default=None, ge=0, le=100)
+    retired_discount: int | None = Field(default=None, ge=0, le=100)
 
 
 class AssetExcelImportResult(BaseModel):
     imported_count: int
     skipped_count: int
     errors: list[str]
+    warnings: list[str] = []
+
+
+class AssetExcelSheetListRead(BaseModel):
+    sheet_names: list[str]
+    default_sheet: str | None = None
+
+
+class AssetExcelPreviewResult(AssetExcelImportResult):
+    preview_token: str
+    sheet_name: str | None = None
 
 
 class LicenseExcelImportResult(BaseModel):
@@ -310,13 +570,51 @@ class ReferenceNameUpdate(BaseModel):
 
 
 class LicenseStatusStyleUpdate(BaseModel):
-    badge_tone: Literal["default", "info", "success", "warning", "danger"]
+    badge_tone: ReferenceTone
+
+
+class StockTypeUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    system_key: StockTypeSystemKey | None = None
+
+
+class AssetStatusUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    system_key: AssetStatusSystemKey | None = None
+    badge_tone: ReferenceTone | None = None
+
+
+class ReferenceTabLabelUpdate(BaseModel):
+    label: str = Field(min_length=1, max_length=50)
+
+
+class ReferenceTabLabelsRead(BaseModel):
+    labels: dict[str, str]
+
+
+class ReferenceTabOrderRead(BaseModel):
+    order: list[str]
+
+
+class ReferenceTabOrderUpdate(BaseModel):
+    order: list[str]
+
+
+class ReferenceGroupOrderRead(BaseModel):
+    order: list[str]
+
+
+class ReferenceGroupOrderUpdate(BaseModel):
+    order: list[str]
 
 
 class SampleReferenceSeedResult(BaseModel):
     created_categories: int
     created_vendors: int
     created_locations: int
+    created_work_groups: int
     created_stock_types: int
     created_asset_types: int
     created_asset_statuses: int
@@ -355,8 +653,7 @@ class UserRead(BaseModel):
     is_active: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AuthPasswordChangeRequest(BaseModel):

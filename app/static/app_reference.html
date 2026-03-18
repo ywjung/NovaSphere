@@ -3,16 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ITAM 콘솔 · 기준정보 관리</title>
-    <link rel="stylesheet" href="/static/console.css" />
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260318c" />
+    <link rel="apple-touch-icon" href="/static/favicon.svg?v=20260318c" />
+    <title>NovaSphere Asset Suite · 기준정보 관리</title>
+    <link rel="stylesheet" href="/static/console.css?v=20260318b" />
   </head>
   <body data-page="reference">
     <div class="console-layout">
       <aside class="sidebar">
-        <div class="brand">🧭 ITAM Console</div>
+        <div class="brand"><span class="brand-badge" aria-hidden="true"><img src="/static/favicon.svg?v=20260318c" alt="" /></span><span class="brand-copy"><strong>NovaSphere</strong><small>Asset Suite</small></span></div>
         <nav class="nav-group">
           <a class="nav-link" href="/landing">🏠 처음 페이지</a>
           <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference-groups" href="/app/reference-groups">🗂 기준정보 그룹 관리</a>
           <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
           <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
           <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
@@ -31,7 +34,7 @@
             <div class="page-sub">자산유형, 상태, 카테고리, 벤더, 위치 등 기준정보를 관리합니다.</div>
           </div>
         </section>
-        <section class="card">
+        <section class="card ref-manager">
           <p class="hint-text"><span class="hint-pill"><span class="hint-dot-grid" aria-hidden="true"><i></i><i></i><i></i><i></i></span></span> 핸들을 마우스로 끌어 순서를 변경하거나, 우측 <span class="hint-pill">⤴/⤵</span> 버튼으로 한 칸씩 이동할 수 있습니다.</p>
           <div class="tab-menu" id="referenceTabMenu">
             <button class="tab-btn" data-tab="asset-type">자산 유형</button>
@@ -41,11 +44,12 @@
             <button class="tab-btn active" data-tab="category">카테고리</button>
             <button class="tab-btn" data-tab="vendor">벤더</button>
             <button class="tab-btn" data-tab="location">위치</button>
+            <button class="tab-btn" data-tab="work-group">업무그룹</button>
             <button class="tab-btn" data-tab="stock-type">재고 형태</button>
           </div>
-
+          <div class="tab-panels" id="referenceTabPanels">
           <div class="tab-panel" data-panel="asset-type">
-            <h2>자산 유형</h2>
+            <h2 data-tab-title="asset-type">자산 유형</h2>
             <p class="guide-text">자산의 큰 분류를 등록합니다. 자산 등록 시 어떤 성격의 자산인지 선택할 때 사용됩니다. 예: <code>하드웨어</code>, <code>소프트웨어</code>, <code>서브스크립션</code>, <code>기타</code></p>
             <form id="assetTypeForm" class="inline-form">
               <input name="name" placeholder="자산 유형명 (예: 하드웨어)" required />
@@ -55,17 +59,33 @@
           </div>
 
           <div class="tab-panel" data-panel="asset-status">
-            <h2>상태</h2>
-            <p class="guide-text">자산의 현재 운영 상태를 등록합니다. 자산 등록/조회/대시보드에서 동일하게 사용됩니다. 예: <code>재고</code>, <code>할당됨</code>, <code>유지보수</code>, <code>퇴역</code>, <code>폐기</code></p>
+            <h2 data-tab-title="asset-status">상태</h2>
+            <p class="guide-text">자산의 현재 운영 상태를 등록합니다. 자산 등록/조회/대시보드에서 동일하게 사용되며, 반출/반납과 집계는 상태 의미키 기준으로 동작합니다. 예: <code>재고</code>, <code>할당됨</code>, <code>유지보수</code>, <code>퇴역</code>, <code>폐기</code></p>
             <form id="assetStatusForm" class="inline-form">
               <input name="name" placeholder="상태명 (예: 재고)" required />
+              <select name="system_key" aria-label="상태 의미">
+                <option value="">상태 의미(자동)</option>
+                <option value="in_stock">재고/보관</option>
+                <option value="assigned">운영/할당</option>
+                <option value="maintenance">유지보수</option>
+                <option value="retired">퇴역</option>
+                <option value="disposed">폐기</option>
+              </select>
+              <select name="badge_tone" aria-label="상태 색상">
+                <option value="">색상 자동</option>
+                <option value="info">정보(파랑)</option>
+                <option value="success">정상(초록)</option>
+                <option value="warning">주의(주황)</option>
+                <option value="danger">위험(빨강)</option>
+                <option value="default">기본(회색)</option>
+              </select>
               <button type="submit">➕ 추가</button>
             </form>
             <ul id="refAssetStatusList" class="list"></ul>
           </div>
 
           <div class="tab-panel" data-panel="license-status">
-            <h2>라이선스 상태</h2>
+            <h2 data-tab-title="license-status">라이선스 상태</h2>
             <p class="guide-text">라이선스의 운영 상태를 등록합니다. 라이선스 등록/조회/엑셀 업로드에서 동일하게 사용됩니다. 예: <code>사용중</code>, <code>만료</code>, <code>일시중지</code></p>
             <form id="licenseStatusForm" class="inline-form">
               <input name="name" placeholder="라이선스 상태명 (예: 사용중)" required />
@@ -82,7 +102,7 @@
           </div>
 
           <div class="tab-panel" data-panel="renewal-cycle">
-            <h2>갱신주기</h2>
+            <h2 data-tab-title="renewal-cycle">갱신주기</h2>
             <p class="guide-text">구독/라이선스/계약 자산의 갱신 주기를 관리합니다. 자산 등록 시 선택값으로 사용됩니다. 예: 월간, 분기, 반기, 연간, 1회</p>
             <form id="renewalCycleForm" class="inline-form">
               <input name="name" placeholder="갱신주기명 (예: 연간)" required />
@@ -92,17 +112,17 @@
           </div>
 
           <div class="tab-panel active" data-panel="category">
-            <h2>카테고리</h2>
+            <h2 data-tab-title="category">카테고리</h2>
             <p class="guide-text">자산 품목/군을 등록합니다. 동일 유형 안에서 실제 관리 대상을 세분화할 때 사용됩니다. 예: 노트북, 데스크탑, 서버, 네트워크, 보안장비, 업무SW</p>
             <form id="categoryForm" class="inline-form">
-              <input name="name" placeholder="카테고리명" required />
+              <input name="name" placeholder="자산분류명" required />
               <button type="submit">➕ 추가</button>
             </form>
             <ul id="refCategoryList" class="list"></ul>
           </div>
 
           <div class="tab-panel" data-panel="vendor">
-            <h2>벤더</h2>
+            <h2 data-tab-title="vendor">벤더</h2>
             <p class="guide-text">제조사/공급사를 등록합니다. 구매처 분석, 유지보수 연락처 관리에 활용됩니다. 예: Dell, HP, Lenovo, Microsoft, Adobe, Cisco</p>
             <form id="vendorForm" class="inline-form">
               <input name="name" placeholder="벤더명" required />
@@ -112,7 +132,7 @@
           </div>
 
           <div class="tab-panel" data-panel="location">
-            <h2>위치</h2>
+            <h2 data-tab-title="location">위치</h2>
             <p class="guide-text">자산의 물리/논리 보관 위치를 등록합니다. 자산 조회 시 위치별 재고/운영 현황을 확인할 때 사용됩니다. 예: 서울 본사 3층, 부산 지사, IDC-A, 클라우드</p>
             <form id="locationForm" class="inline-form">
               <input name="name" placeholder="위치명" required />
@@ -121,14 +141,33 @@
             <ul id="refLocationList" class="list"></ul>
           </div>
 
+          <div class="tab-panel" data-panel="work-group">
+            <h2 data-tab-title="work-group">업무그룹</h2>
+            <p class="guide-text">자산이 속한 업무/보안 영역을 등록합니다. 자산 등록 시 업무그룹 선택값으로 사용됩니다. 예: 내부 DB존, 내부 DMZ, 인터넷망 DMZ, S2B</p>
+            <form id="workGroupForm" class="inline-form">
+              <input name="name" placeholder="업무그룹명" required />
+              <button type="submit">➕ 추가</button>
+            </form>
+            <ul id="refWorkGroupList" class="list"></ul>
+          </div>
+
           <div class="tab-panel" data-panel="stock-type">
-            <h2>재고 형태</h2>
-            <p class="guide-text">현재 자산의 운영/재고 상태 분류를 등록합니다. 보유 형태를 구분해 운영 지표를 볼 때 사용됩니다. 예: 재고, 사용중, 수리중, 예비, 폐기 예정</p>
+            <h2 data-tab-title="stock-type">재고 형태</h2>
+            <p class="guide-text">현재 자산의 운영/재고 상태 분류를 등록합니다. 보유 형태를 구분해 운영 지표를 볼 때 사용되며, 상태 집계와 연결하려면 의미키를 함께 지정하는 편이 안전합니다. 예: 재고, 사용중, 수리중, 예비, 폐기 예정</p>
             <form id="stockTypeForm" class="inline-form">
               <input name="name" placeholder="재고 형태명" required />
+              <select name="system_key" aria-label="재고 형태 의미">
+                <option value="">재고 의미(자동)</option>
+                <option value="in_stock">재고</option>
+                <option value="assigned">사용중</option>
+                <option value="maintenance">수리/점검</option>
+                <option value="retired">퇴역</option>
+                <option value="disposed">폐기 예정</option>
+              </select>
               <button type="submit">➕ 추가</button>
             </form>
             <ul id="refStockTypeList" class="list"></ul>
+          </div>
           </div>
         </section>
       </main>
@@ -147,6 +186,9 @@
       </div>
     </div>
     <div id="toast" class="toast hidden"></div>
-    <script src="/static/console.js"></script>
+    <script src="/static/console.common.js?v=20260318b"></script>
+    <script src="/static/console.js?v=20260318b"></script>
+    <script src="/static/console.reference.js?v=20260318b"></script>
+    <script src="/static/console.page.js?v=20260318b"></script>
   </body>
 </html>

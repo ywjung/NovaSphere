@@ -3,16 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ITAM 콘솔 · 자산 엑셀관리</title>
-    <link rel="stylesheet" href="/static/console.css" />
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260318c" />
+    <link rel="apple-touch-icon" href="/static/favicon.svg?v=20260318c" />
+    <title>NovaSphere Asset Suite · 자산 엑셀관리</title>
+    <link rel="stylesheet" href="/static/console.css?v=20260318b" />
   </head>
   <body data-page="excel">
     <div class="console-layout">
       <aside class="sidebar">
-        <div class="brand">🧭 ITAM Console</div>
+        <div class="brand"><span class="brand-badge" aria-hidden="true"><img src="/static/favicon.svg?v=20260318c" alt="" /></span><span class="brand-copy"><strong>NovaSphere</strong><small>Asset Suite</small></span></div>
         <nav class="nav-group">
           <a class="nav-link" href="/landing">🏠 처음 페이지</a>
           <a class="nav-link" data-nav="dashboard" href="/app">📊 대시보드</a>
+          <a class="nav-link" data-nav="reference-groups" href="/app/reference-groups">🗂 기준정보 그룹 관리</a>
           <a class="nav-link" data-nav="reference" href="/app/reference">🧩 기준정보 관리</a>
           <a class="nav-link" data-nav="asset-create" href="/app/assets/new">📝 자산 등록</a>
           <a class="nav-link" data-nav="asset-list" href="/app/assets">📦 자산 조회</a>
@@ -32,23 +35,106 @@
           </div>
         </section>
         <section class="card">
-          <div class="excel-row">
-            <a class="button-link" href="/api/v1/assets/excel-template">📥 샘플 다운로드</a>
-            <form id="excelImportForm" class="excel-form">
-              <div id="excelDropzone" class="dropzone">
-                <strong>파일을 여기에 끌어다 놓으세요</strong>
-                <span>또는 클릭해서 파일을 선택하세요</span>
+          <div class="excel-steps" id="excelSteps">
+            <div class="excel-step" data-excel-step="1">
+              <span class="excel-step-no">Step 1</span>
+              <span class="excel-step-state-icon" aria-hidden="true">○</span>
+              <div>
+                <strong>파일 선택</strong>
+                <span>.xlsx 파일을 선택합니다.</span>
+              </div>
+            </div>
+            <div class="excel-step" data-excel-step="2">
+              <span class="excel-step-no">Step 2</span>
+              <span class="excel-step-state-icon" aria-hidden="true">○</span>
+              <div>
+                <strong>시트 선택</strong>
+                <span>업로드할 시트를 선택합니다.</span>
+              </div>
+            </div>
+            <div class="excel-step" data-excel-step="3">
+              <span class="excel-step-no">Step 3</span>
+              <span class="excel-step-state-icon" aria-hidden="true">○</span>
+              <div>
+                <strong>사전검증</strong>
+                <span>오류를 확인하고 수정합니다.</span>
+              </div>
+            </div>
+            <div class="excel-step" data-excel-step="4">
+              <span class="excel-step-no">Step 4</span>
+              <span class="excel-step-state-icon" aria-hidden="true">○</span>
+              <div>
+                <strong>최종 업로드</strong>
+                <span>확인 후 업로드를 완료합니다.</span>
+              </div>
+            </div>
+          </div>
+          <p id="excelStepStatus" class="page-sub">1단계 진행 중: 파일을 선택하세요.</p>
+          <form id="excelImportForm" class="excel-flow-form">
+            <section class="excel-flow-card" id="excelStepCard1">
+              <div class="excel-flow-head">
+                <span class="excel-flow-badge">Step 1</span>
+                <strong>파일 및 템플릿</strong>
+              </div>
+              <div class="excel-flow-grid two">
+                <a class="button-link excel-template-btn" href="/api/v1/assets/excel-template">📥 샘플 다운로드</a>
+                <div id="excelDropzone" class="dropzone">
+                  <strong>파일을 여기에 끌어다 놓으세요</strong>
+                  <span>또는 클릭해서 파일을 선택하세요</span>
+                </div>
               </div>
               <input id="excelFileInput" type="file" accept=".xlsx" hidden />
-              <button type="submit">⤴️ 엑셀 업로드</button>
-            </form>
-          </div>
-          <p id="excelSelectedFile" class="page-sub">선택된 파일 없음</p>
-          <p class="page-sub">필수 컬럼: 자산태그, 자산명. (영문 asset_tag, name도 호환) 중복 tag는 자동 건너뜁니다.</p>
+              <p id="excelSelectedFile" class="page-sub">선택된 파일 없음</p>
+            </section>
+
+            <section class="excel-flow-card" id="excelStepCard2">
+              <div class="excel-flow-head">
+                <span class="excel-flow-badge">Step 2</span>
+                <strong>옵션 및 시트 선택</strong>
+              </div>
+              <p id="excelReplaceWarn" class="excel-danger-note hidden">주의: 교체 업로드는 기존 자산 데이터를 모두 삭제 후 등록합니다.</p>
+              <div class="excel-flow-grid">
+                <select id="excelImportMode">
+                  <option value="append">기존자료 유지 + 추가 업로드</option>
+                  <option value="replace">기존자료 전체 삭제 후 업로드</option>
+                </select>
+                <select id="excelSheetSelect">
+                  <option value="">업로드 시트 선택</option>
+                </select>
+              </div>
+            </section>
+
+            <section class="excel-flow-card" id="excelStepCard3">
+              <div class="excel-flow-head">
+                <span class="excel-flow-badge">Step 3</span>
+                <strong>사전검증</strong>
+              </div>
+              <div class="excel-flow-grid actions">
+                <button type="button" class="ghost" id="excelPreviewBtn">🔍 사전검증</button>
+                <p id="excelPreviewState" class="page-sub">사전검증이 필요합니다.</p>
+              </div>
+              <p id="excelPreviewMeta" class="page-sub">검증 이력 없음</p>
+            </section>
+
+            <section class="excel-flow-card" id="excelStepCard4">
+              <div class="excel-flow-head">
+                <span class="excel-flow-badge">Step 4</span>
+                <strong>최종 업로드</strong>
+              </div>
+              <div class="excel-flow-grid actions">
+                <button type="submit" id="excelUploadBtn" disabled>⤴️ 엑셀 업로드</button>
+                <p class="page-sub">사전검증 성공 후 업로드할 수 있습니다.</p>
+              </div>
+            </section>
+          </form>
+          <div id="excelImportResult" class="import-result hidden"></div>
         </section>
       </main>
     </div>
     <div id="toast" class="toast hidden"></div>
-    <script src="/static/console.js"></script>
+    <script src="/static/console.common.js?v=20260318b"></script>
+    <script src="/static/console.js?v=20260318b"></script>
+    <script src="/static/console.excel.js?v=20260318b"></script>
+    <script src="/static/console.page.js?v=20260318b"></script>
   </body>
 </html>

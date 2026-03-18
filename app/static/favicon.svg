@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">NovaSphere Asset Suite Program Icon</title>
+  <desc id="desc">Rounded square NovaSphere Asset Suite icon with orbital ring, NS monogram, and asset tile motifs.</desc>
+  <defs>
+    <linearGradient id="bg" x1="14" y1="10" x2="112" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#07182e" />
+      <stop offset="0.54" stop-color="#1368c4" />
+      <stop offset="1" stop-color="#19c7d9" />
+    </linearGradient>
+    <linearGradient id="panel" x1="28" y1="26" x2="95" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="1" stop-color="#dff9ff" stop-opacity="0.06" />
+    </linearGradient>
+    <linearGradient id="orbit" x1="32" y1="22" x2="108" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b8fbff" />
+      <stop offset="1" stop-color="#89ffe1" />
+    </linearGradient>
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="7" stdDeviation="7" flood-color="#041223" flood-opacity="0.28" />
+    </filter>
+  </defs>
+
+  <rect x="8" y="8" width="112" height="112" rx="30" fill="url(#bg)" />
+  <rect x="22" y="22" width="84" height="84" rx="24" fill="url(#panel)" stroke="rgba(255,255,255,0.14)" stroke-width="1.5" />
+
+  <path
+    d="M31 54c0-18 15-32 34-32 12 0 22 4 29 12"
+    fill="none"
+    stroke="url(#orbit)"
+    stroke-linecap="round"
+    stroke-width="8"
+  />
+  <path
+    d="M97 49c2 4 4 9 4 14 0 21-17 38-38 38-10 0-20-4-27-10"
+    fill="none"
+    stroke="url(#orbit)"
+    stroke-linecap="round"
+    stroke-width="8"
+  />
+  <circle cx="97" cy="42" r="6" fill="#d7fff2" />
+
+  <g filter="url(#softShadow)">
+    <path d="M35 88V40h11l18 24V40h11v48H64L46 64v24H35Z" fill="#f5fbff" />
+    <path
+      d="M82 42c7 0 12 2 16 7l-8 6c-2-2-4-3-8-3-4 0-7 2-8 5-1 1-1 2-1 3 0 2 1 3 2 4 2 2 4 3 8 3h3c6 0 10 1 13 4 3 3 5 7 5 12 0 4-1 8-3 11-4 6-10 9-19 9-9 0-16-3-20-9l9-6c2 3 5 4 10 4 5 0 8-1 10-4 1-1 1-2 1-4 0-2 0-3-1-4-2-2-4-3-8-3h-3c-6 0-11-2-14-5-3-3-4-7-4-11 0-4 1-8 3-11 4-6 10-8 17-8Z"
+      fill="#f5fbff"
+    />
+  </g>
+
+  <g fill="#d9fbff" opacity="0.88">
+    <rect x="33" y="95" width="10" height="10" rx="3" />
+    <rect x="47" y="95" width="10" height="10" rx="3" opacity="0.75" />
+    <rect x="61" y="95" width="10" height="10" rx="3" opacity="0.6" />
+  </g>
+</svg>
