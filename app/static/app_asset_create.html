@@ -6,7 +6,7 @@
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260318c" />
     <link rel="apple-touch-icon" href="/static/favicon.svg?v=20260318c" />
     <title>NovaSphere Asset Suite · 자산 등록</title>
-    <link rel="stylesheet" href="/static/console.css?v=20260318b" />
+    <link rel="stylesheet" href="/static/console.css?v=20260319k" />
   </head>
   <body data-page="asset-create">
     <div class="console-layout">
@@ -42,6 +42,7 @@
             엑셀 <code>현재_S2B(수정)</code> 컬럼 순서에 맞춰 입력합니다. 기준정보(FK) 항목은 선택값으로 입력되고,
             나머지 보조 컬럼은 등록 시 메모에 함께 저장됩니다.
           </p>
+          <p class="guide-text">활성 자산 필드 정의와 기준정보 변경은 이 화면에도 즉시 반영됩니다. 추가 메타 필드는 하단의 <code>추가 정의 필드</code> 영역에서 입력할 수 있습니다.</p>
           <form id="assetForm" class="grid-form">
             <div class="form-section-title">기본 식별 정보</div>
             <div class="field-with-label">
@@ -50,7 +51,7 @@
             </div>
             <div class="field-with-label">
               <label class="field-label" for="assetTag">관리번호</label>
-              <input id="assetTag" name="asset_tag" placeholder="예: MNG-2026-0001" />
+              <input id="assetTag" name="asset_tag" placeholder="예: MNG-2026-0001" required />
             </div>
             <div class="field-with-label">
               <label class="field-label" for="lineNo">번호</label>
@@ -78,7 +79,7 @@
             </div>
             <div class="field-with-label">
               <label class="field-label" for="assetName">자산명</label>
-              <input id="assetName" name="name" placeholder="예: WEB 서버" />
+              <input id="assetName" name="name" placeholder="예: WEB 서버" required />
             </div>
             <div class="field-with-label">
               <label class="field-label" for="modelNumber">모델명</label>
@@ -262,6 +263,7 @@
               <label class="field-label" for="assetNotes">메모</label>
               <textarea id="assetNotes" name="notes_input" placeholder="메모"></textarea>
             </div>
+            <div id="assetDynamicFieldSections"></div>
             <button type="submit">💾 자산 등록</button>
           </form>
         </section>
@@ -269,8 +271,8 @@
     </div>
     <div id="toast" class="toast hidden"></div>
     <script src="/static/console.common.js?v=20260318b"></script>
-    <script src="/static/console.js?v=20260318b"></script>
-    <script src="/static/console.assets.js?v=20260318b"></script>
+    <script src="/static/console.js?v=20260319k"></script>
+    <script src="/static/console.assets.js?v=20260319d"></script>
     <script src="/static/console.page.js?v=20260318b"></script>
   </body>
 </html>

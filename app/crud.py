@@ -960,6 +960,41 @@ def list_custom_reference_tabs(db: Session):
     return result
 
 
+def list_custom_reference_tab_bundles(db: Session):
+    tabs = list_custom_reference_tabs(db)
+    items_by_tab_id: dict[int, list[models.CustomReferenceItem]] = {tab.id: [] for tab in tabs}
+    tab_name_by_id = {tab.id: tab.name for tab in tabs}
+    rows = (
+        db.query(models.CustomReferenceItem)
+        .order_by(
+            models.CustomReferenceItem.tab_id.asc(),
+            models.CustomReferenceItem.sort_order.asc(),
+            models.CustomReferenceItem.id.asc(),
+        )
+        .all()
+    )
+    for item in rows:
+        tab_name = tab_name_by_id.get(item.tab_id)
+        if tab_name is None:
+            continue
+        item.usage_count = _count_custom_reference_item_usage(db, tab_name, item.name)
+        items_by_tab_id[item.tab_id].append(item)
+
+    result = []
+    for tab in tabs:
+        result.append(
+            {
+                "id": tab.id,
+                "key": tab.key,
+                "name": tab.name,
+                "sort_order": tab.sort_order,
+                "item_count": int(getattr(tab, "item_count", 0) or 0),
+                "items": items_by_tab_id.get(tab.id, []),
+            }
+        )
+    return result
+
+
 def create_custom_reference_item(db: Session, tab_id: int, payload: schemas.CustomReferenceItemCreate):
     tab = db.query(models.CustomReferenceTab).filter(models.CustomReferenceTab.id == tab_id).first()
     if not tab:
@@ -1840,6 +1875,7 @@ def create_asset(db: Session, payload: schemas.AssetCreate):
     payload_data["status"] = status_name
     _validate_asset_reference_values(db, payload_data)
     payload_data = _sync_asset_payload_normalized_fields(payload_data)
+    _validate_asset_create_field_definitions(db, payload_data)
     entity = models.Asset(**payload_data)
     db.add(entity)
     try:
@@ -1884,6 +1920,137 @@ def _validate_asset_reference_values(db: Session, payload: dict):
         stock_type_ref = db.query(models.StockType).filter(models.StockType.id == payload["stock_type_id"]).first()
         if not stock_type_ref:
             raise HTTPException(status_code=400, detail="기준정보에 등록된 재고 형태만 선택할 수 있습니다.")
+
+
+def _normalize_reference_lookup_name(value: str | None) -> str:
+    return (
+        str(value or "")
+        .strip()
+        .lower()
+        .replace("_", "")
+        .replace("-", "")
+        .replace("(", "")
+        .replace(")", "")
+        .replace(" ", "")
+    )
+
+
+def _asset_reference_option_names(
+    db: Session,
+    options_source: str,
+    options_source_key: str | None,
+    cache: dict[tuple[str, str], set[str] | None],
+) -> set[str] | None:
+    cache_key = (str(options_source or "").strip(), str(options_source_key or "").strip())
+    if cache_key in cache:
+        return cache[cache_key]
+
+    option_source = cache_key[0]
+    if not option_source or option_source == "none":
+        cache[cache_key] = None
+        return None
+
+    query_map = {
+        "asset_types": models.AssetTypeRef.name,
+        "asset_statuses": models.AssetStatusRef.name,
+        "renewal_cycles": models.RenewalCycleRef.name,
+        "categories": models.Category.name,
+        "vendors": models.Vendor.name,
+        "locations": models.Location.name,
+        "work_groups": models.WorkGroup.name,
+        "stock_types": models.StockType.name,
+    }
+    lookup_column = query_map.get(option_source)
+    if lookup_column is not None:
+        cache[cache_key] = {row[0] for row in db.query(lookup_column).all()}
+        return cache[cache_key]
+
+    if option_source != "custom_reference_items":
+        cache[cache_key] = None
+        return None
+
+    target = _normalize_reference_lookup_name(options_source_key)
+    if not target:
+        cache[cache_key] = None
+        return None
+
+    tabs = (
+        db.query(models.CustomReferenceTab)
+        .order_by(models.CustomReferenceTab.sort_order.asc(), models.CustomReferenceTab.id.asc())
+        .all()
+    )
+    matched_tabs: list[models.CustomReferenceTab] = []
+    for tab in tabs:
+        if _normalize_reference_lookup_name(tab.name) == target:
+            matched_tabs.append(tab)
+    for tab in tabs:
+        normalized_tab_name = _normalize_reference_lookup_name(tab.name)
+        if not normalized_tab_name or tab in matched_tabs:
+            continue
+        if normalized_tab_name in target or target in normalized_tab_name:
+            matched_tabs.append(tab)
+    if not matched_tabs:
+        cache[cache_key] = None
+        return None
+
+    cache[cache_key] = {
+        row[0]
+        for row in db.query(models.CustomReferenceItem.name)
+        .filter(models.CustomReferenceItem.tab_id.in_([tab.id for tab in matched_tabs]))
+        .all()
+    }
+    return cache[cache_key]
+
+
+def _asset_field_definition_value(field_definition: models.AssetFieldDefinition, payload: dict):
+    if field_definition.storage_kind == "meta":
+        asset_meta = payload.get("asset_meta")
+        if not isinstance(asset_meta, dict):
+            return None
+        meta_key = str(field_definition.meta_key or field_definition.field_key or "").strip()
+        return _normalize_optional_text(asset_meta.get(meta_key))
+
+    column_name = str(field_definition.column_name or field_definition.field_key or "").strip()
+    if not column_name or column_name not in payload:
+        return None
+    raw_value = payload.get(column_name)
+    if raw_value is None or isinstance(raw_value, str):
+        return _normalize_optional_text(raw_value)
+    return raw_value
+
+
+def _validate_asset_create_field_definitions(db: Session, payload: dict):
+    field_definitions = (
+        db.query(models.AssetFieldDefinition)
+        .filter(models.AssetFieldDefinition.is_active.is_(True))
+        .order_by(models.AssetFieldDefinition.sort_order.asc(), models.AssetFieldDefinition.id.asc())
+        .all()
+    )
+    option_cache: dict[tuple[str, str], set[str] | None] = {}
+
+    for field_definition in field_definitions:
+        value = _asset_field_definition_value(field_definition, payload)
+        if field_definition.is_required and (value is None or value == ""):
+            raise HTTPException(status_code=400, detail=f"{field_definition.label}은(는) 필수 입력입니다.")
+
+        if value is None or value == "" or field_definition.options_source == "none":
+            continue
+
+        should_validate_reference_name = field_definition.storage_kind == "meta" or (
+            field_definition.column_name in {"ownership_name", "asset_type", "status", "renewal_cycle"}
+        )
+        if not should_validate_reference_name or not isinstance(value, str):
+            continue
+
+        allowed_names = _asset_reference_option_names(
+            db,
+            field_definition.options_source,
+            field_definition.options_source_key,
+            option_cache,
+        )
+        if allowed_names is None or value in allowed_names:
+            continue
+        raise HTTPException(status_code=400, detail=f"기준정보에 등록된 {field_definition.label}만 선택할 수 있습니다.")
 
 
 def _ordered_asset_status_refs(db: Session) -> list[models.AssetStatusRef]:
@@ -2047,8 +2214,20 @@ def update_asset(
     return asset
 
 
-def list_assets(
-    db: Session,
+def _asset_list_base_query(db: Session):
+    return (
+        db.query(models.Asset)
+        .outerjoin(models.Category, models.Asset.category_id == models.Category.id)
+        .outerjoin(models.Vendor, models.Asset.vendor_id == models.Vendor.id)
+        .outerjoin(models.Location, models.Asset.location_id == models.Location.id)
+        .outerjoin(models.WorkGroup, models.Asset.work_group_id == models.WorkGroup.id)
+        .outerjoin(models.StockType, models.Asset.stock_type_id == models.StockType.id)
+    )
+
+
+def _apply_asset_list_filters(
+    query,
+    *,
     status: str | None = None,
     category_id: int | None = None,
     vendor_id: int | None = None,
@@ -2057,13 +2236,8 @@ def list_assets(
     stock_type_id: int | None = None,
     asset_type: str | None = None,
     query_text: str | None = None,
-    sort_by: str = "id",
-    sort_order: str = "desc",
     note_filters: list[tuple[str, str]] | None = None,
-    limit: int | None = None,
-    offset: int | None = None,
 ):
-    query = db.query(models.Asset).outerjoin(models.Vendor, models.Asset.vendor_id == models.Vendor.id)
     if status:
         query = query.filter(models.Asset.status == status)
     if category_id:
@@ -2098,7 +2272,11 @@ def list_assets(
                 models.Asset.license_plan.ilike(pattern),
                 models.Asset.renewal_cycle.ilike(pattern),
                 models.Asset.notes.ilike(pattern),
+                models.Category.name.ilike(pattern),
                 models.Vendor.name.ilike(pattern),
+                models.Location.name.ilike(pattern),
+                models.WorkGroup.name.ilike(pattern),
+                models.StockType.name.ilike(pattern),
             )
         )
     if note_filters:
@@ -2108,21 +2286,70 @@ def list_assets(
             if not key_norm or not value_norm:
                 continue
             query = query.filter(_asset_note_filter_condition(key_norm, value_norm))
+    return query
 
-    sortable_columns = {
+
+def _asset_sortable_columns():
+    return {
         "id": models.Asset.id,
+        "fixed_asset_number": models.Asset.fixed_asset_number,
         "asset_tag": models.Asset.asset_tag,
         "name": models.Asset.name,
+        "serial_number": models.Asset.serial_number,
+        "model_number": models.Asset.model_number,
         "asset_type": models.Asset.asset_type,
         "status": models.Asset.status,
+        "category": models.Category.name,
+        "vendor": models.Vendor.name,
+        "ownership_ref": models.Asset.ownership_name,
+        "asset_ownership": models.Asset.asset_ownership,
+        "location": models.Location.name,
+        "work_group": models.WorkGroup.name,
+        "stock_type": models.StockType.name,
         "purchase_date": models.Asset.purchase_date,
         "purchase_cost": models.Asset.purchase_cost,
         "contract_end_date": models.Asset.contract_end_date,
         "created_at": models.Asset.created_at,
     }
+
+
+def _apply_asset_sort(query, sort_by: str = "id", sort_order: str = "desc"):
+    sortable_columns = _asset_sortable_columns()
     sort_column = sortable_columns.get(sort_by, models.Asset.id)
-    order_clause = asc(sort_column) if sort_order == "asc" else desc(sort_column)
-    ordered = query.order_by(order_clause, models.Asset.id.desc())
+    if sort_order == "asc":
+        return query.order_by(asc(sort_column), asc(models.Asset.id))
+    return query.order_by(desc(sort_column), desc(models.Asset.id))
+
+
+def list_assets(
+    db: Session,
+    status: str | None = None,
+    category_id: int | None = None,
+    vendor_id: int | None = None,
+    location_id: int | None = None,
+    work_group_id: int | None = None,
+    stock_type_id: int | None = None,
+    asset_type: str | None = None,
+    query_text: str | None = None,
+    sort_by: str = "id",
+    sort_order: str = "desc",
+    note_filters: list[tuple[str, str]] | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
+):
+    query = _apply_asset_list_filters(
+        _asset_list_base_query(db),
+        status=status,
+        category_id=category_id,
+        vendor_id=vendor_id,
+        location_id=location_id,
+        work_group_id=work_group_id,
+        stock_type_id=stock_type_id,
+        asset_type=asset_type,
+        query_text=query_text,
+        note_filters=note_filters,
+    )
+    ordered = _apply_asset_sort(query, sort_by=sort_by, sort_order=sort_order)
     if offset is not None and int(offset) > 0:
         ordered = ordered.offset(int(offset))
     if limit is not None:
@@ -2146,70 +2373,23 @@ def list_assets_paginated(
     page_size: int = 50,
     note_filters: list[tuple[str, str]] | None = None,
 ) -> tuple[int, list[models.Asset]]:
-    query = db.query(models.Asset).outerjoin(models.Vendor, models.Asset.vendor_id == models.Vendor.id)
-    if status:
-        query = query.filter(models.Asset.status == status)
-    if category_id:
-        query = query.filter(models.Asset.category_id == category_id)
-    if vendor_id:
-        query = query.filter(models.Asset.vendor_id == vendor_id)
-    if location_id:
-        query = query.filter(models.Asset.location_id == location_id)
-    if work_group_id:
-        query = query.filter(models.Asset.work_group_id == work_group_id)
-    if stock_type_id:
-        query = query.filter(models.Asset.stock_type_id == stock_type_id)
-    if asset_type:
-        query = query.filter(models.Asset.asset_type == asset_type)
-    if query_text:
-        pattern = f"%{query_text.strip()}%"
-        query = query.filter(
-            or_(
-                models.Asset.asset_tag.ilike(pattern),
-                models.Asset.fixed_asset_number.ilike(pattern),
-                models.Asset.name.ilike(pattern),
-                models.Asset.asset_type.ilike(pattern),
-                models.Asset.asset_ownership.ilike(pattern),
-                models.Asset.ownership_name.ilike(pattern),
-                models.Asset.hostname.ilike(pattern),
-                models.Asset.operating_ip.ilike(pattern),
-                models.Asset.other_ip.ilike(pattern),
-                models.Asset.manufacturer.ilike(pattern),
-                models.Asset.maintenance_company.ilike(pattern),
-                models.Asset.serial_number.ilike(pattern),
-                models.Asset.model_number.ilike(pattern),
-                models.Asset.license_plan.ilike(pattern),
-                models.Asset.renewal_cycle.ilike(pattern),
-                models.Asset.notes.ilike(pattern),
-                models.Vendor.name.ilike(pattern),
-            )
-        )
-    if note_filters:
-        for key, value in note_filters:
-            key_norm = str(key or "").strip()
-            value_norm = str(value or "").strip()
-            if not key_norm or not value_norm:
-                continue
-            query = query.filter(_asset_note_filter_condition(key_norm, value_norm))
-
+    query = _apply_asset_list_filters(
+        _asset_list_base_query(db),
+        status=status,
+        category_id=category_id,
+        vendor_id=vendor_id,
+        location_id=location_id,
+        work_group_id=work_group_id,
+        stock_type_id=stock_type_id,
+        asset_type=asset_type,
+        query_text=query_text,
+        note_filters=note_filters,
+    )
     total = query.count()
-    sortable_columns = {
-        "id": models.Asset.id,
-        "asset_tag": models.Asset.asset_tag,
-        "name": models.Asset.name,
-        "asset_type": models.Asset.asset_type,
-        "status": models.Asset.status,
-        "purchase_date": models.Asset.purchase_date,
-        "purchase_cost": models.Asset.purchase_cost,
-        "contract_end_date": models.Asset.contract_end_date,
-        "created_at": models.Asset.created_at,
-    }
-    sort_column = sortable_columns.get(sort_by, models.Asset.id)
-    order_clause = asc(sort_column) if sort_order == "asc" else desc(sort_column)
     safe_page = max(1, int(page or 1))
     safe_size = min(200, max(10, int(page_size or 50)))
     offset = (safe_page - 1) * safe_size
-    items = query.order_by(order_clause, models.Asset.id.desc()).offset(offset).limit(safe_size).all()
+    items = _apply_asset_sort(query, sort_by=sort_by, sort_order=sort_order).offset(offset).limit(safe_size).all()
     return total, items
 
 

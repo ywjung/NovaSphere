@@ -46,6 +46,113 @@ function getUserRoleLabel(role) {
   return USER_ROLE_LABELS[role] || role || '-';
 }
 
+function getUserInitial(me = authUiState.me) {
+  const source = String(me?.display_name || me?.username || 'U').trim();
+  return (source.slice(0, 1) || 'U').toUpperCase();
+}
+
+function getSessionProgressPercent() {
+  const max = Math.max(1, Number(authUiState.maxSessionSeconds || authUiState.me?.session_ttl_seconds || 1));
+  const remain = Math.max(0, Number(authUiState.remainingSeconds || 0));
+  return Math.max(0, Math.min(100, Math.round((remain / max) * 100)));
+}
+
+function updateAuthStripProfile() {
+  if (!authUiState.me) return;
+  const sessionExpiryEl = document.getElementById('authSessionExpiry');
+  const avatarEl = document.getElementById('authAvatar');
+  const displayNameEl = document.getElementById('authDisplayName');
+  const usernameSubEl = document.getElementById('authUsernameSub');
+  const roleBadgeEl = document.getElementById('authRoleBadge');
+  const defaultAdminBadgeEl = document.getElementById('authDefaultAdminBadge');
+  const sessionPercentEl = document.getElementById('authSessionPercent');
+  const sessionTtlEl = document.getElementById('authSessionTtl');
+  const sessionProgressBarEl = document.getElementById('authSessionProgressBar');
+  const percent = getSessionProgressPercent();
+  if (avatarEl) avatarEl.textContent = getUserInitial();
+  if (displayNameEl) displayNameEl.textContent = authUiState.me.display_name || authUiState.me.username || '-';
+  if (usernameSubEl) usernameSubEl.textContent = `@${authUiState.me.username || '-'} · 로그인 사용자 정보`;
+  if (roleBadgeEl) {
+    roleBadgeEl.textContent = getUserRoleLabel(authUiState.me.role);
+  }
+  if (defaultAdminBadgeEl) defaultAdminBadgeEl.classList.toggle('hidden', !authUiState.me.is_default_admin);
+  if (sessionExpiryEl) {
+    sessionExpiryEl.textContent = formatSessionRemaining(authUiState.remainingSeconds);
+  }
+  if (sessionPercentEl) sessionPercentEl.textContent = `유지율 ${percent}%`;
+  if (sessionTtlEl) sessionTtlEl.textContent = `최대 ${formatSessionRemaining(authUiState.maxSessionSeconds)}`;
+  if (sessionProgressBarEl instanceof HTMLElement) sessionProgressBarEl.style.width = `${percent}%`;
+}
+
+function renderMyInfoSessionWidgets() {
+  const modal = document.getElementById('myInfoModal');
+  if (!modal || !authUiState.me) return;
+  const remainText = formatSessionRemaining(authUiState.remainingSeconds);
+  const ttlText = formatSessionRemaining(authUiState.maxSessionSeconds || authUiState.me.session_ttl_seconds || 0);
+  const percent = getSessionProgressPercent();
+  const remainBadgeEl = modal.querySelector('#myInfoSessionRemainBadge');
+  const remainEl = modal.querySelector('#myInfoSessionRemain');
+  const ttlEl = modal.querySelector('#myInfoSessionTtl');
+  const percentEl = modal.querySelector('#myInfoSessionPercent');
+  const progressBarEl = modal.querySelector('#myInfoSessionProgressBar');
+  if (remainBadgeEl) remainBadgeEl.textContent = remainText;
+  if (remainEl) remainEl.textContent = remainText;
+  if (ttlEl) ttlEl.textContent = ttlText;
+  if (percentEl) percentEl.textContent = `${percent}%`;
+  if (progressBarEl instanceof HTMLElement) progressBarEl.style.width = `${percent}%`;
+}
+
+function renderMyInfoModalView({ preserveForm = true } = {}) {
+  const modal = document.getElementById('myInfoModal');
+  if (!modal || !authUiState.me) return;
+  const me = authUiState.me;
+  const roleLabel = getUserRoleLabel(me.role);
+  const heroNameEl = modal.querySelector('#myInfoHeroName');
+  const usernameLineEl = modal.querySelector('#myInfoUsernameLine');
+  const avatarEl = modal.querySelector('#myInfoAvatar');
+  const roleChipEl = modal.querySelector('#myInfoRoleChip');
+  const defaultAdminChipEl = modal.querySelector('#myInfoDefaultAdminChip');
+  const displayNameInput = modal.querySelector('#myInfoDisplayNameInput');
+  const usernameInput = modal.querySelector('#myInfoUsername');
+  const roleInput = modal.querySelector('#myInfoRole');
+  const profileStateInput = modal.querySelector('#myInfoProfileState');
+  const createdAtEl = modal.querySelector('#myInfoCreatedAt');
+  const protectionStateEl = modal.querySelector('#myInfoProtectionState');
+
+  if (heroNameEl) heroNameEl.textContent = me.display_name || me.username || '-';
+  if (usernameLineEl) usernameLineEl.textContent = `아이디 @${me.username || '-'}`;
+  if (avatarEl) avatarEl.textContent = getUserInitial(me);
+  if (roleChipEl) roleChipEl.textContent = roleLabel;
+  if (defaultAdminChipEl) defaultAdminChipEl.classList.toggle('hidden', !me.is_default_admin);
+  if (displayNameInput instanceof HTMLInputElement && (!preserveForm || document.activeElement !== displayNameInput)) {
+    displayNameInput.value = me.display_name || '';
+  }
+  if (usernameInput instanceof HTMLInputElement) usernameInput.value = me.username || '';
+  if (roleInput instanceof HTMLInputElement) roleInput.value = roleLabel;
+  if (profileStateInput instanceof HTMLInputElement) {
+    profileStateInput.value = me.display_name ? '표시명 사용 중' : '아이디를 기본 표기로 사용 중';
+  }
+  if (createdAtEl) createdAtEl.textContent = formatDateTimeKR(me.created_at) || '-';
+  if (protectionStateEl) {
+    protectionStateEl.textContent = me.is_default_admin ? '기본 admin 보호 계정' : '일반 운영 계정';
+  }
+  renderMyInfoSessionWidgets();
+}
+
+function syncCurrentUserIntoAdminState() {
+  if (!authUiState.me || !Array.isArray(adminUserUiState?.users) || !adminUserUiState.users.length) return;
+  const nextUsers = adminUserUiState.users.map((user) =>
+    user.is_current_user
+      ? {
+          ...user,
+          display_name: authUiState.me.display_name,
+          role: authUiState.me.role,
+        }
+      : user
+  );
+  renderAdminUsers(nextUsers);
+}
+
 function stopSessionTimer() {
   if (authUiState.timerId) {
     clearInterval(authUiState.timerId);
@@ -61,20 +168,20 @@ function startSessionTimer() {
     const idleForMs = Date.now() - authUiState.lastActivityAt;
     const isIdle = idleForMs >= 1000;
     if (isIdle) authUiState.remainingSeconds = Math.max(0, authUiState.remainingSeconds - 1);
-    el.textContent = `세션 만료: 약 ${formatSessionRemaining(authUiState.remainingSeconds)}`;
-    const modalRemain = document.getElementById('myInfoSessionRemain');
-    if (modalRemain) modalRemain.textContent = formatSessionRemaining(authUiState.remainingSeconds);
+    updateAuthStripProfile();
+    renderMyInfoSessionWidgets();
     if (authUiState.remainingSeconds <= 0) {
       stopSessionTimer();
       window.location.href = '/login';
     }
   };
-  el.textContent = `세션 만료: 약 ${formatSessionRemaining(authUiState.remainingSeconds)}`;
+  updateAuthStripProfile();
+  renderMyInfoSessionWidgets();
   authUiState.timerId = setInterval(tick, 1000);
 }
 
 async function touchSession() {
-  if (authUiState.touchInFlight) return;
+  if (authUiState.touchInFlight) return null;
   authUiState.touchInFlight = true;
   try {
     const me = await api('/api/v1/auth/touch', { method: 'POST' });
@@ -82,8 +189,12 @@ async function touchSession() {
     authUiState.remainingSeconds = Math.max(0, Number(me.session_expires_in_seconds || 0));
     authUiState.maxSessionSeconds = Math.max(1, Number(me.session_ttl_seconds || me.session_expires_in_seconds || authUiState.maxSessionSeconds || 1));
     authUiState.lastTouchAt = Date.now();
+    updateAuthStripProfile();
+    renderMyInfoSessionWidgets();
+    return me;
   } catch (e) {
     // api() handles unauthorized redirect.
+    return null;
   } finally {
     authUiState.touchInFlight = false;
   }
@@ -97,6 +208,8 @@ function bindActivityTouch() {
     if (authUiState.maxSessionSeconds > 0) {
       authUiState.remainingSeconds = authUiState.maxSessionSeconds;
     }
+    updateAuthStripProfile();
+    renderMyInfoSessionWidgets();
     if (Date.now() - authUiState.lastTouchAt > 15000) {
       touchSession();
     }
@@ -114,31 +227,170 @@ function ensureMyInfoModal() {
   modal.className = 'modal hidden';
   modal.innerHTML = `
     <div class="modal-backdrop" data-close-myinfo="1"></div>
-    <div class="modal-dialog user-modal">
+    <div class="modal-dialog user-modal my-info-modal">
       <button type="button" class="modal-close-x" id="myInfoCloseXBtn" data-close-myinfo="1" aria-label="닫기">✕</button>
-      <h3>내 정보</h3>
-      <div class="user-info-grid">
-        <div><span>아이디</span><strong id="myInfoUsername">-</strong></div>
-        <div><span>표시명</span><strong id="myInfoDisplayName">-</strong></div>
-        <div><span>권한</span><strong id="myInfoRole">-</strong></div>
-        <div><span>세션 남은시간</span><strong id="myInfoSessionRemain">-</strong></div>
-      </div>
-      <div class="modal-actions">
-        <button type="button" id="openPasswordModalBtn">비밀번호 변경</button>
-        <button class="ghost" type="button" id="myInfoCloseBtn">닫기</button>
+      <div class="my-info-shell">
+        <section class="my-info-hero">
+          <div class="my-info-avatar" id="myInfoAvatar">U</div>
+          <div class="my-info-hero-copy">
+            <div class="my-info-eyebrow">Workspace Profile</div>
+            <div class="my-info-title-row">
+              <h3 id="myInfoHeroName">-</h3>
+              <div class="my-info-chip-row">
+                <span class="my-info-chip tone-role" id="myInfoRoleChip">-</span>
+                <span class="my-info-chip tone-protected hidden" id="myInfoDefaultAdminChip">기본 admin</span>
+              </div>
+            </div>
+            <p class="page-sub" id="myInfoUsernameLine">아이디 @-</p>
+          </div>
+        </section>
+        <div class="my-info-grid">
+          <section class="card my-info-session-panel">
+            <div class="my-info-section-head">
+              <div>
+                <div class="my-info-section-kicker">Session Health</div>
+                <h4>세션 상태</h4>
+              </div>
+              <span class="my-info-session-pill" id="myInfoSessionRemainBadge">-</span>
+            </div>
+            <div class="my-info-session-meter">
+              <div class="my-info-session-bar" aria-hidden="true">
+                <span id="myInfoSessionProgressBar"></span>
+              </div>
+              <div class="my-info-session-meter-meta">
+                <span>현재 세션 유지율</span>
+                <strong id="myInfoSessionPercent">0%</strong>
+              </div>
+            </div>
+            <div class="my-info-stat-grid">
+              <article class="my-info-stat-card">
+                <span>남은 시간</span>
+                <strong id="myInfoSessionRemain">-</strong>
+              </article>
+              <article class="my-info-stat-card">
+                <span>최대 TTL</span>
+                <strong id="myInfoSessionTtl">-</strong>
+              </article>
+              <article class="my-info-stat-card">
+                <span>계정 생성일</span>
+                <strong id="myInfoCreatedAt">-</strong>
+              </article>
+              <article class="my-info-stat-card">
+                <span>보호 상태</span>
+                <strong id="myInfoProtectionState">-</strong>
+              </article>
+            </div>
+          </section>
+          <section class="card my-info-profile-panel">
+            <div class="my-info-section-head">
+              <div>
+                <div class="my-info-section-kicker">Profile Controls</div>
+                <h4>프로필 설정</h4>
+              </div>
+            </div>
+            <form id="myInfoProfileForm" class="my-info-profile-form">
+              <div class="field-with-label">
+                <label class="field-label" for="myInfoDisplayNameInput">표시명</label>
+                <input id="myInfoDisplayNameInput" name="display_name" maxlength="120" autocomplete="nickname" placeholder="표시명 없음" />
+              </div>
+              <div class="field-with-label">
+                <label class="field-label" for="myInfoUsername">아이디</label>
+                <input id="myInfoUsername" disabled />
+              </div>
+              <div class="field-with-label">
+                <label class="field-label" for="myInfoRole">권한</label>
+                <input id="myInfoRole" disabled />
+              </div>
+              <div class="field-with-label">
+                <label class="field-label" for="myInfoProfileState">프로필 상태</label>
+                <input id="myInfoProfileState" disabled />
+              </div>
+              <p class="guide-text my-info-form-guide">표시명은 상단 사용자 정보와 관리자 화면에서 즉시 반영됩니다.</p>
+              <div class="modal-actions my-info-inline-actions">
+                <button type="submit" id="myInfoSaveBtn">표시명 저장</button>
+                <button class="ghost" type="button" id="myInfoResetBtn">원래대로</button>
+              </div>
+            </form>
+          </section>
+        </div>
+        <section class="card my-info-security-panel">
+          <div class="my-info-section-head">
+            <div>
+              <div class="my-info-section-kicker">Security Center</div>
+              <h4>비밀번호 및 접근 보안</h4>
+            </div>
+          </div>
+          <div class="my-info-security-card">
+            <div>
+              <strong>비밀번호 변경</strong>
+              <p class="page-sub">현재 비밀번호를 확인한 뒤 새 비밀번호를 저장합니다.</p>
+              <ul class="password-guideline-list">
+                <li>최소 8자 이상으로 입력합니다.</li>
+                <li>현재 비밀번호와 동일한 값은 피합니다.</li>
+                <li>변경 후에는 새 비밀번호로 다시 로그인합니다.</li>
+              </ul>
+            </div>
+            <div class="my-info-security-actions">
+              <button type="button" id="openPasswordModalBtn">비밀번호 변경</button>
+              <button class="ghost" type="button" id="myInfoCloseBtn">닫기</button>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   `;
   document.body.appendChild(modal);
+  const closeMyInfo = () => modal.classList.add('hidden');
   modal.addEventListener('click', (event) => {
     const target = event.target;
-    if (target instanceof HTMLElement && target.dataset.closeMyinfo === '1') modal.classList.add('hidden');
+    if (target instanceof HTMLElement && target.dataset.closeMyinfo === '1') closeMyInfo();
   });
-  modal.querySelector('#myInfoCloseBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
-  modal.querySelector('#myInfoCloseXBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!modal.classList.contains('hidden')) closeMyInfo();
+  });
+  modal.querySelector('#myInfoCloseBtn')?.addEventListener('click', closeMyInfo);
+  modal.querySelector('#myInfoCloseXBtn')?.addEventListener('click', closeMyInfo);
   modal.querySelector('#openPasswordModalBtn')?.addEventListener('click', () => {
-    modal.classList.add('hidden');
+    closeMyInfo();
     openPasswordModal();
+  });
+  modal.querySelector('#myInfoResetBtn')?.addEventListener('click', () => {
+    renderMyInfoModalView({ preserveForm: false });
+  });
+  modal.querySelector('#myInfoProfileForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!authUiState.me || !(event.currentTarget instanceof HTMLFormElement)) return;
+    const saveBtn = modal.querySelector('#myInfoSaveBtn');
+    const fd = new FormData(event.currentTarget);
+    const displayName = String(fd.get('display_name') || '').trim();
+    if (saveBtn instanceof HTMLButtonElement) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = '저장 중...';
+    }
+    try {
+      const me = await api('/api/v1/auth/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ display_name: displayName }),
+      });
+      authUiState.me = me;
+      authUiState.remainingSeconds = Math.max(0, Number(me.session_expires_in_seconds || authUiState.remainingSeconds || 0));
+      authUiState.maxSessionSeconds = Math.max(
+        1,
+        Number(me.session_ttl_seconds || me.session_expires_in_seconds || authUiState.maxSessionSeconds || 1)
+      );
+      updateAuthStripProfile();
+      renderMyInfoModalView({ preserveForm: false });
+      syncCurrentUserIntoAdminState();
+      showToast('내 정보가 저장되었습니다');
+    } catch (e) {
+      showToast(e.message, true);
+    } finally {
+      if (saveBtn instanceof HTMLButtonElement) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = '표시명 저장';
+      }
+    }
   });
   return modal;
 }
@@ -151,25 +403,37 @@ function ensurePasswordModal() {
   modal.className = 'modal hidden';
   modal.innerHTML = `
     <div class="modal-backdrop" data-close-password="1"></div>
-    <div class="modal-dialog user-modal">
-      <h3>비밀번호 변경</h3>
-      <form id="myPasswordForm" class="my-password-form">
-        <div class="field-with-label">
-          <label class="field-label">현재 비밀번호</label>
-          <input type="password" name="current_password" required />
+    <div class="modal-dialog user-modal password-modal">
+      <button type="button" class="modal-close-x" id="passwordModalCloseXBtn" data-close-password="1" aria-label="닫기">✕</button>
+      <div class="password-modal-shell">
+        <div class="password-modal-head">
+          <div class="my-info-eyebrow">Credential Update</div>
+          <h3>비밀번호 변경</h3>
+          <p class="page-sub">현재 비밀번호 확인 후 새 비밀번호를 저장합니다.</p>
         </div>
-        <div class="field-with-label">
-          <label class="field-label">새 비밀번호</label>
-          <input type="password" name="new_password" minlength="8" required />
+        <form id="myPasswordForm" class="my-password-form password-modal-form">
+          <div class="field-with-label">
+            <label class="field-label" for="myPasswordCurrent">현재 비밀번호</label>
+            <input id="myPasswordCurrent" type="password" name="current_password" autocomplete="current-password" required />
+          </div>
+          <div class="field-with-label">
+            <label class="field-label" for="myPasswordNext">새 비밀번호</label>
+            <input id="myPasswordNext" type="password" name="new_password" minlength="8" autocomplete="new-password" required />
+          </div>
+          <div class="field-with-label">
+            <label class="field-label" for="myPasswordConfirm">새 비밀번호 확인</label>
+            <input id="myPasswordConfirm" type="password" name="confirm_password" minlength="8" autocomplete="new-password" required />
+          </div>
+        </form>
+        <ul class="password-guideline-list compact">
+          <li>최소 8자 이상을 사용합니다.</li>
+          <li>현재 비밀번호와 동일한 값은 허용되지 않습니다.</li>
+          <li>브라우저 자동완성 사용 시 저장된 값이 맞는지 다시 확인합니다.</li>
+        </ul>
+        <div class="modal-actions">
+          <button type="submit" form="myPasswordForm">변경 저장</button>
+          <button class="ghost" type="button" id="passwordModalCloseBtn">닫기</button>
         </div>
-        <div class="field-with-label">
-          <label class="field-label">새 비밀번호 확인</label>
-          <input type="password" name="confirm_password" minlength="8" required />
-        </div>
-      </form>
-      <div class="modal-actions">
-        <button type="submit" form="myPasswordForm">변경 저장</button>
-        <button class="ghost" type="button" id="passwordModalCloseBtn">닫기</button>
       </div>
     </div>
   `;
@@ -179,6 +443,7 @@ function ensurePasswordModal() {
     if (target instanceof HTMLElement && target.dataset.closePassword === '1') modal.classList.add('hidden');
   });
   modal.querySelector('#passwordModalCloseBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
+  modal.querySelector('#passwordModalCloseXBtn')?.addEventListener('click', () => modal.classList.add('hidden'));
   const pwForm = modal.querySelector('#myPasswordForm');
   pwForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -206,22 +471,23 @@ function ensurePasswordModal() {
 function openPasswordModal() {
   const modal = ensurePasswordModal();
   modal.classList.remove('hidden');
+  modal.querySelector('#myPasswordCurrent')?.focus();
 }
 
 function openMyInfoModal() {
   const modal = ensureMyInfoModal();
   if (!authUiState.me) return;
-  const roleLabel = getUserRoleLabel(authUiState.me.role);
-  const usernameEl = modal.querySelector('#myInfoUsername');
-  const displayNameEl = modal.querySelector('#myInfoDisplayName');
-  const roleEl = modal.querySelector('#myInfoRole');
-  const sessionEl = modal.querySelector('#myInfoSessionRemain');
-  if (usernameEl) usernameEl.textContent = authUiState.me.username || '-';
-  if (displayNameEl) displayNameEl.textContent = authUiState.me.display_name || '-';
-  if (roleEl) roleEl.textContent = roleLabel;
-  if (sessionEl) sessionEl.textContent = formatSessionRemaining(authUiState.remainingSeconds);
+  renderMyInfoModalView({ preserveForm: false });
   modal.classList.remove('hidden');
+  modal.querySelector('#myInfoDisplayNameInput')?.focus();
 }
+
+const adminUserUiState = {
+  users: [],
+  query: '',
+  roleFilter: 'all',
+  statusFilter: 'all',
+};
 
 function ensureAdminModal() {
   let modal = document.getElementById('adminUserModal');
@@ -233,46 +499,73 @@ function ensureAdminModal() {
     <div class="modal-backdrop" data-close-admin="1"></div>
     <div class="modal-dialog report-modal admin-modal">
       <button type="button" class="modal-close-x" id="adminUserCloseXBtn" data-close-admin="1" aria-label="닫기">✕</button>
-      <h3>사용자 관리</h3>
-      <div class="card admin-create-card">
-        <form id="adminUserCreateForm" class="grid-form">
-          <div class="field-with-label">
-            <label class="field-label">아이디</label>
-            <input name="username" required />
+      <div class="admin-modal-shell">
+        <section class="admin-user-hero">
+          <div>
+            <div class="admin-eyebrow">Identity Console</div>
+            <h3>사용자 관리</h3>
+            <p class="page-sub">계정 발급, 권한 조정, 비밀번호 재설정, 활성 상태 변경을 한 화면에서 관리합니다.</p>
           </div>
-          <div class="field-with-label">
-            <label class="field-label">비밀번호</label>
-            <input name="password" type="password" minlength="8" required />
-          </div>
-          <div class="field-with-label">
-            <label class="field-label">표시명</label>
-            <input name="display_name" />
-          </div>
-          <div class="field-with-label">
-            <label class="field-label">권한</label>
-            <select name="role">
-              <option value="user">사용자</option>
-              <option value="asset_manager">자산담당</option>
-              <option value="admin">관리자</option>
-            </select>
-          </div>
-          <button type="submit">사용자 추가</button>
-        </form>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>아이디</th>
-              <th>표시명</th>
-              <th>권한</th>
-              <th>상태</th>
-              <th>관리</th>
-            </tr>
-          </thead>
-          <tbody id="adminUserTableBody"></tbody>
-        </table>
+          <div id="adminUserSummary" class="admin-user-summary"></div>
+        </section>
+        <div class="admin-user-layout">
+          <section class="card admin-create-card">
+            <div class="admin-section-head">
+              <div>
+                <h4>사용자 추가</h4>
+                <p class="page-sub">초기 권한과 활성 상태를 함께 설정합니다.</p>
+              </div>
+            </div>
+            <form id="adminUserCreateForm" class="grid-form">
+              <div class="field-with-label">
+                <label class="field-label" for="adminCreateUsername">아이디</label>
+                <input id="adminCreateUsername" name="username" maxlength="120" autocomplete="username" required />
+              </div>
+              <div class="field-with-label">
+                <label class="field-label" for="adminCreatePassword">초기 비밀번호</label>
+                <input id="adminCreatePassword" name="password" type="password" minlength="8" autocomplete="new-password" required />
+              </div>
+              <div class="field-with-label">
+                <label class="field-label" for="adminCreateDisplayName">표시명</label>
+                <input id="adminCreateDisplayName" name="display_name" />
+              </div>
+              <div class="field-with-label">
+                <label class="field-label" for="adminCreateRole">권한</label>
+                <select id="adminCreateRole" name="role">
+                  <option value="user">사용자</option>
+                  <option value="asset_manager">자산담당</option>
+                  <option value="admin">관리자</option>
+                </select>
+              </div>
+              <label class="admin-active-toggle" for="adminCreateIsActive">
+                <div>
+                  <strong>즉시 사용 가능</strong>
+                  <small>끄면 계정은 생성되지만 로그인은 차단됩니다.</small>
+                </div>
+                <input id="adminCreateIsActive" name="is_active" type="checkbox" checked />
+              </label>
+              <button type="submit">사용자 추가</button>
+            </form>
+          </section>
+          <section class="card admin-roster-card">
+            <div class="admin-roster-toolbar">
+              <input id="adminUserSearchInput" placeholder="아이디, 표시명, 권한으로 검색" />
+              <select id="adminUserRoleFilter">
+                <option value="all">모든 권한</option>
+                <option value="admin">관리자</option>
+                <option value="asset_manager">자산담당</option>
+                <option value="user">사용자</option>
+              </select>
+              <select id="adminUserStatusFilter">
+                <option value="all">모든 상태</option>
+                <option value="active">활성</option>
+                <option value="inactive">비활성</option>
+              </select>
+              <button class="ghost" type="button" id="adminUserRefreshBtn">새로고침</button>
+            </div>
+            <div id="adminUserList" class="admin-user-list"></div>
+          </section>
+        </div>
       </div>
       <div class="modal-actions">
         <button class="ghost" type="button" id="adminUserCloseBtn">닫기</button>
@@ -315,11 +608,11 @@ function ensureAdminPasswordModal() {
       <form id="adminUserPasswordForm" class="my-password-form">
         <div class="field-with-label">
           <label class="field-label">새 비밀번호</label>
-          <input type="password" name="new_password" minlength="8" required />
+          <input type="password" name="new_password" minlength="8" autocomplete="new-password" required />
         </div>
         <div class="field-with-label">
           <label class="field-label">새 비밀번호 확인</label>
-          <input type="password" name="confirm_password" minlength="8" required />
+          <input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required />
         </div>
       </form>
       <div class="modal-actions">
@@ -373,36 +666,140 @@ function openAdminPasswordModal(userId, username) {
   modal.classList.remove('hidden');
 }
 
-function renderAdminUsers(users) {
-  const body = document.getElementById('adminUserTableBody');
-  if (!body) return;
-  body.innerHTML = users
-    .map((u) => {
-      const roleLabel = getUserRoleLabel(u.role);
-      const roleOptions = [
-        ['user', '사용자'],
-        ['asset_manager', '자산담당'],
-        ['admin', '관리자'],
+function renderAdminUserSummary(users, filteredUsers) {
+  const summary = document.getElementById('adminUserSummary');
+  if (!summary) return;
+  const totalCount = users.length;
+  const activeCount = users.filter((user) => user.is_active).length;
+  const adminCount = users.filter((user) => user.role === 'admin' && user.is_active).length;
+  const filteredCount = filteredUsers.length;
+  const cards = [
+    ['전체 계정', totalCount, 'registered'],
+    ['활성 계정', activeCount, 'ready'],
+    ['활성 관리자', adminCount, 'protected'],
+    ['현재 필터', filteredCount, 'visible'],
+  ];
+  summary.innerHTML = cards
+    .map(
+      ([label, value, tone]) => `
+        <article class="admin-summary-card tone-${tone}">
+          <div class="admin-summary-label">${label}</div>
+          <div class="admin-summary-value">${value}</div>
+        </article>
+      `
+    )
+    .join('');
+}
+
+function getFilteredAdminUsers() {
+  const normalizedQuery = String(adminUserUiState.query || '').trim().toLowerCase();
+  const roleFilter = adminUserUiState.roleFilter || 'all';
+  const statusFilter = adminUserUiState.statusFilter || 'all';
+  const roleRank = { admin: 0, asset_manager: 1, user: 2 };
+
+  return [...adminUserUiState.users]
+    .filter((user) => {
+      if (roleFilter !== 'all' && user.role !== roleFilter) return false;
+      if (statusFilter === 'active' && !user.is_active) return false;
+      if (statusFilter === 'inactive' && user.is_active) return false;
+      if (!normalizedQuery) return true;
+      const haystack = [user.username, user.display_name || '', getUserRoleLabel(user.role), user.management_note || '']
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(normalizedQuery);
+    })
+    .sort((a, b) => {
+      const aCurrent = a.is_current_user ? 1 : 0;
+      const bCurrent = b.is_current_user ? 1 : 0;
+      if (aCurrent !== bCurrent) return bCurrent - aCurrent;
+      const aActive = a.is_active ? 1 : 0;
+      const bActive = b.is_active ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      const aRole = roleRank[a.role] ?? 9;
+      const bRole = roleRank[b.role] ?? 9;
+      if (aRole !== bRole) return aRole - bRole;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
+}
+
+function renderAdminUsers(users = adminUserUiState.users) {
+  adminUserUiState.users = Array.isArray(users) ? users : [];
+  const list = document.getElementById('adminUserList');
+  if (!list) return;
+  const filteredUsers = getFilteredAdminUsers();
+  renderAdminUserSummary(adminUserUiState.users, filteredUsers);
+
+  if (!filteredUsers.length) {
+    list.innerHTML = `
+      <div class="admin-empty-state">
+        <strong>조건에 맞는 사용자가 없습니다.</strong>
+        <p>검색어와 권한/상태 필터를 조정해 다시 확인하세요.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const roleOptionsMarkup = (selectedRole, disabled) =>
+    [
+      ['user', '사용자'],
+      ['asset_manager', '자산담당'],
+      ['admin', '관리자'],
+    ]
+      .map(([value, label]) => `<option value="${value}" ${selectedRole === value ? 'selected' : ''}>${label}</option>`)
+      .join('');
+
+  list.innerHTML = filteredUsers
+    .map((user) => {
+      const chips = [
+        `<span class="admin-user-chip role-${escapeHtml(user.role)}">${escapeHtml(getUserRoleLabel(user.role))}</span>`,
+        `<span class="admin-user-chip status-${user.is_active ? 'active' : 'inactive'}">${user.is_active ? '활성' : '비활성'}</span>`,
+        user.is_current_user ? '<span class="admin-user-chip tone-current">현재 세션</span>' : '',
+        user.is_default_admin ? '<span class="admin-user-chip tone-protected">기본 admin</span>' : '',
       ]
-        .map(([value, label]) => `<option value="${value}" ${u.role === value ? 'selected' : ''}>${label}</option>`)
+        .filter(Boolean)
         .join('');
+      const noteHtml = user.management_note
+        ? `<div class="admin-user-note">${escapeHtml(user.management_note)}</div>`
+        : '';
+      const createdText = formatDateTimeKR(user.created_at);
       return `
-        <tr>
-          <td>${u.id}</td>
-          <td>${escapeHtml(u.username)}</td>
-          <td>${escapeHtml(u.display_name || '-')}</td>
-          <td>${roleLabel}</td>
-          <td>${u.is_active ? '활성' : '비활성'}</td>
-          <td>
-            <div class="ref-actions">
-              <button class="ghost" data-user-action="toggle-active" data-id="${u.id}" data-next="${u.is_active ? '0' : '1'}">${u.is_active ? '비활성화' : '활성화'}</button>
-              <select class="ghost" data-user-role-select="${u.id}" aria-label="권한 선택">${roleOptions}</select>
-              <button class="ghost" data-user-action="set-role" data-id="${u.id}">권한변경</button>
-              <button class="ghost" data-user-action="reset-password" data-id="${u.id}" data-username="${escapeHtml(u.username)}">비밀번호변경</button>
-              <button class="danger" data-user-action="delete" data-id="${u.id}">삭제</button>
+        <article class="admin-user-card ${user.is_current_user ? 'is-current' : ''} ${user.is_active ? '' : 'is-inactive'}" data-admin-user-id="${user.id}">
+          <div class="admin-user-card-head">
+            <div class="admin-user-identity">
+              <div class="admin-user-title-row">
+                <div class="admin-user-handle">@${escapeHtml(user.username)}</div>
+                <div class="admin-user-chip-row">${chips}</div>
+              </div>
+              <div class="admin-user-display">${escapeHtml(user.display_name || '표시명 없음')}</div>
+              <div class="admin-user-meta">생성일 ${escapeHtml(createdText || '-')} · ID ${user.id}</div>
             </div>
-          </td>
-        </tr>
+          </div>
+          <div class="admin-user-edit-grid">
+            <div class="field-with-label">
+              <label class="field-label">표시명</label>
+              <input data-user-field="display_name" value="${escapeHtml(user.display_name || '', true)}" placeholder="표시명 없음" />
+            </div>
+            <div class="field-with-label">
+              <label class="field-label">권한</label>
+              <select data-user-field="role" ${user.can_change_role ? '' : 'disabled'}>
+                ${roleOptionsMarkup(user.role, !user.can_change_role)}
+              </select>
+            </div>
+            <label class="admin-active-toggle compact">
+              <div>
+                <strong>계정 활성</strong>
+                <small>${user.can_toggle_active ? '로그인 허용 상태를 바로 바꿉니다.' : '이 계정은 여기서 활성 상태를 바꿀 수 없습니다.'}</small>
+              </div>
+              <input data-user-field="is_active" type="checkbox" ${user.is_active ? 'checked' : ''} ${user.can_toggle_active ? '' : 'disabled'} />
+            </label>
+          </div>
+          ${noteHtml}
+          <div class="admin-user-actions">
+            <button type="button" data-user-action="save" data-id="${user.id}">변경 저장</button>
+            <button class="ghost" type="button" data-user-action="reset-password" data-id="${user.id}" data-username="${escapeHtml(user.username, true)}" ${user.can_reset_password ? '' : 'disabled'}>비밀번호 재설정</button>
+            <button class="danger" type="button" data-user-action="delete" data-id="${user.id}" data-username="${escapeHtml(user.username, true)}" ${user.can_delete ? '' : 'disabled'}>삭제</button>
+          </div>
+        </article>
       `;
     })
     .join('');
@@ -416,58 +813,95 @@ async function refreshAdminUsers() {
 function bindAdminModalEvents() {
   const modal = ensureAdminModal();
   const form = modal.querySelector('#adminUserCreateForm');
-  const tbody = modal.querySelector('#adminUserTableBody');
+  const list = modal.querySelector('#adminUserList');
+  const searchInput = modal.querySelector('#adminUserSearchInput');
+  const roleFilter = modal.querySelector('#adminUserRoleFilter');
+  const statusFilter = modal.querySelector('#adminUserStatusFilter');
+  const refreshBtn = modal.querySelector('#adminUserRefreshBtn');
+
+  searchInput?.addEventListener('input', () => {
+    adminUserUiState.query = String(searchInput.value || '');
+    renderAdminUsers();
+  });
+  roleFilter?.addEventListener('change', () => {
+    adminUserUiState.roleFilter = roleFilter.value || 'all';
+    renderAdminUsers();
+  });
+  statusFilter?.addEventListener('change', () => {
+    adminUserUiState.statusFilter = statusFilter.value || 'all';
+    renderAdminUsers();
+  });
+  refreshBtn?.addEventListener('click', async () => {
+    try {
+      await refreshAdminUsers();
+      showToast('사용자 목록을 새로고침했습니다');
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (!(event.currentTarget instanceof HTMLFormElement) || !event.currentTarget.reportValidity()) return;
     try {
-      const fd = new FormData(form);
+      const fd = new FormData(event.currentTarget);
       const payload = {
         username: String(fd.get('username') || '').trim(),
         password: String(fd.get('password') || ''),
         display_name: toNullable(String(fd.get('display_name') || '').trim()),
         role: String(fd.get('role') || 'user'),
-        is_active: true,
+        is_active: fd.get('is_active') === 'on',
       };
       await api('/api/v1/admin/users', { method: 'POST', body: JSON.stringify(payload) });
-      form.reset();
+      event.currentTarget.reset();
+      const activeCheckbox = event.currentTarget.querySelector('#adminCreateIsActive');
+      if (activeCheckbox instanceof HTMLInputElement) activeCheckbox.checked = true;
       showToast('사용자가 추가되었습니다');
       await refreshAdminUsers();
     } catch (e) {
       showToast(e.message, true);
     }
   });
-  tbody?.addEventListener('click', async (event) => {
+
+  list?.addEventListener('click', async (event) => {
     const target = event.target;
-    if (!(target instanceof HTMLButtonElement)) return;
-    const userId = target.dataset.id;
+    if (!(target instanceof HTMLButtonElement) || target.disabled) return;
     const action = target.dataset.userAction;
-    if (!userId || !action) return;
+    const userId = target.dataset.id;
+    if (!action || !userId) return;
+    const card = target.closest('[data-admin-user-id]');
+    if (!(card instanceof HTMLElement)) return;
+
     try {
-      if (action === 'toggle-active') {
-        await api(`/api/v1/admin/users/${userId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ is_active: target.dataset.next === '1' }),
-        });
-      } else if (action === 'set-role') {
-        const roleSelect = tbody.querySelector(`[data-user-role-select="${userId}"]`);
-        const nextRole = roleSelect instanceof HTMLSelectElement ? roleSelect.value : '';
-        if (!nextRole) {
-          showToast('변경할 권한을 선택하세요.', true);
-          return;
+      if (action === 'save') {
+        const displayNameInput = card.querySelector('[data-user-field="display_name"]');
+        const roleSelect = card.querySelector('[data-user-field="role"]');
+        const activeInput = card.querySelector('[data-user-field="is_active"]');
+        const payload = {
+          display_name:
+            displayNameInput instanceof HTMLInputElement ? toNullable(displayNameInput.value.trim()) : null,
+        };
+        if (roleSelect instanceof HTMLSelectElement && !roleSelect.disabled) {
+          payload.role = roleSelect.value;
+        }
+        if (activeInput instanceof HTMLInputElement && !activeInput.disabled) {
+          payload.is_active = activeInput.checked;
         }
         await api(`/api/v1/admin/users/${userId}`, {
           method: 'PATCH',
-          body: JSON.stringify({ role: nextRole }),
+          body: JSON.stringify(payload),
         });
+        showToast('사용자 정보가 저장되었습니다');
       } else if (action === 'reset-password') {
         openAdminPasswordModal(userId, target.dataset.username || '');
         return;
       } else if (action === 'delete') {
-        const confirmed = await openConfirmModal('해당 사용자를 삭제할까요?', '삭제');
+        const username = target.dataset.username || '해당 사용자';
+        const confirmed = await openConfirmModal(`${username} 계정을 삭제할까요?`, '삭제');
         if (!confirmed) return;
         await api(`/api/v1/admin/users/${userId}`, { method: 'DELETE' });
+        showToast('사용자가 삭제되었습니다');
       }
-      showToast('저장되었습니다');
       await refreshAdminUsers();
     } catch (e) {
       showToast(e.message, true);
@@ -484,6 +918,7 @@ async function openAdminModal() {
   try {
     await refreshAdminUsers();
     modal.classList.remove('hidden');
+    modal.querySelector('#adminUserSearchInput')?.focus();
   } catch (e) {
     showToast(e.message, true);
   }
@@ -510,21 +945,43 @@ async function mountAuthSection() {
         : '';
     section.innerHTML = `
       <div class="auth-profile">
-        <span class="auth-avatar">${String(me.username || 'U').slice(0, 1).toUpperCase()}</span>
-        <div>
-          <div class="auth-name">${escapeHtml(me.display_name || me.username || '-')}</div>
-          <div class="auth-sub">로그인 사용자 정보</div>
+        <div class="auth-avatar-shell">
+          <span class="auth-avatar" id="authAvatar">${getUserInitial(me)}</span>
+          <span class="auth-presence-dot" aria-hidden="true"></span>
+        </div>
+        <div class="auth-identity">
+          <div class="auth-kicker">Workspace Access</div>
+          <div class="auth-name-row">
+            <div class="auth-name" id="authDisplayName">${escapeHtml(me.display_name || me.username || '-')}</div>
+            <div class="auth-chip-row">
+              <span class="auth-inline-chip tone-role" id="authRoleBadge">${escapeHtml(roleLabel)}</span>
+              <span class="auth-inline-chip tone-protected ${me.is_default_admin ? '' : 'hidden'}" id="authDefaultAdminBadge">기본 admin</span>
+            </div>
+          </div>
+          <div class="auth-sub" id="authUsernameSub">@${escapeHtml(me.username || '-')} · 로그인 사용자 정보</div>
+        </div>
+      </div>
+      <div class="auth-status-panel">
+        <div class="auth-status-head">
+          <span class="auth-status-label">Session Window</span>
+          <strong id="authSessionExpiry">${formatSessionRemaining(authUiState.remainingSeconds)}</strong>
+        </div>
+        <div class="auth-session-track" aria-hidden="true">
+          <span id="authSessionProgressBar" style="width:${getSessionProgressPercent()}%"></span>
+        </div>
+        <div class="auth-status-meta">
+          <span id="authSessionPercent">유지율 ${getSessionProgressPercent()}%</span>
+          <span id="authSessionTtl">최대 ${formatSessionRemaining(authUiState.maxSessionSeconds)}</span>
         </div>
       </div>
       <div class="auth-meta">
-        <span class="auth-badge">권한: ${roleLabel}</span>
-        <span class="auth-badge" id="authSessionExpiry"></span>
-        <button class="ghost auth-action" type="button" id="openMyInfoBtn">내 정보</button>
+        <button class="auth-action auth-action-primary" type="button" id="openMyInfoBtn">내 정보</button>
         ${adminActionHtml}
         <a class="button-link auth-action" href="/logout">로그아웃</a>
       </div>
     `;
     main.prepend(section);
+    updateAuthStripProfile();
     bindActivityTouch();
     startSessionTimer();
     section.querySelector('#openMyInfoBtn')?.addEventListener('click', openMyInfoModal);
@@ -672,6 +1129,9 @@ function initDashboard() {
   const recentBody = document.getElementById('recentAssetBody');
   const refreshBtn = document.getElementById('refreshDashboardBtn');
   const dashboardViewSwitchEl = document.getElementById('dashboardViewSwitch');
+  const dashboardHeroSummaryEl = document.getElementById('dashboardHeroSummary');
+  const dashboardViewNarrativeEl = document.getElementById('dashboardViewNarrative');
+  const dashboardRefreshStampEl = document.getElementById('dashboardRefreshStamp');
   const healthScoreRingEl = document.getElementById('healthScoreRing');
   const healthScoreValueEl = document.getElementById('healthScoreValue');
   const healthScoreMetaEl = document.getElementById('healthScoreMeta');
@@ -697,6 +1157,28 @@ function initDashboard() {
       retired_discount: 8,
     },
   };
+  const dashboardViewMeta = {
+    all: {
+      label: '전체',
+      lead: '운영, 구조, 리스크 신호를 한 번에 보며 우선순위를 정하는 기본 관점입니다.',
+      caption: 'All Signals',
+    },
+    overview: {
+      label: '개요',
+      lead: '분포, 증감, 집중 구간을 중심으로 자산 구조와 흐름을 빠르게 읽습니다.',
+      caption: 'Structure Lens',
+    },
+    operations: {
+      label: '운영',
+      lead: '만료 일정, 운영 인사이트, 데이터 품질, 최근 등록 흐름을 집중 점검합니다.',
+      caption: 'Ops Watch',
+    },
+    risk: {
+      label: '리스크',
+      lead: '지연 일정, 노후 자산, 고위험 자산을 우선 추적하는 대응 관점입니다.',
+      caption: 'Risk Radar',
+    },
+  };
 
   if (!kpisEl) return;
   const dueTypeLabelMap = {
@@ -712,6 +1194,74 @@ function initDashboard() {
 
   const clamp = (num, min, max) => Math.max(min, Math.min(max, num));
 
+  const getDashboardViewMeta = () => dashboardViewMeta[dashboardState.view] || dashboardViewMeta.all;
+
+  const renderDashboardCommand = (monitor) => {
+    const meta = getDashboardViewMeta();
+    const summary = monitor?.summary || {};
+    const riskMetrics = monitor?.risk_metrics || {};
+    const quality = monitor?.data_quality || {};
+    const totalAssets = Number(summary.total_assets || 0);
+    const assignedAssets = Number(summary.assigned_assets || 0);
+    const overdue = Number(riskMetrics.overdue_due_items || 0);
+    const dueSoon = Number(riskMetrics.due_in_30_days || 0);
+    const qualityRates = [
+      Number(quality.location_rate || 0),
+      Number(quality.work_group_rate || 0),
+      Number(quality.serial_rate || 0),
+      Number(quality.ownership_rate || 0),
+    ];
+    const qualityAverage = qualityRates.length
+      ? Math.round(qualityRates.reduce((acc, value) => acc + value, 0) / qualityRates.length)
+      : 0;
+    if (dashboardViewNarrativeEl) {
+      dashboardViewNarrativeEl.textContent = meta.lead;
+    }
+    if (dashboardRefreshStampEl) {
+      dashboardRefreshStampEl.textContent = monitor
+        ? `최근 갱신 ${formatDateTimeKR(new Date().toISOString())}`
+        : '데이터를 불러오는 중입니다.';
+    }
+    if (!dashboardHeroSummaryEl) return;
+    const cards = [
+      {
+        label: '현재 포커스',
+        value: meta.label,
+        meta: meta.caption,
+        tone: 'focus',
+      },
+      {
+        label: '가동 자산',
+        value: `${calcRate(assignedAssets, totalAssets)}%`,
+        meta: `${formatNumberKR(assignedAssets)} / ${formatNumberKR(totalAssets)} 대`,
+        tone: 'ops',
+      },
+      {
+        label: '주의 일정',
+        value: `${formatNumberKR(overdue + dueSoon)}건`,
+        meta: `지연 ${formatNumberKR(overdue)} · 30일 이내 ${formatNumberKR(dueSoon)}`,
+        tone: overdue + dueSoon > 0 ? 'risk' : 'calm',
+      },
+      {
+        label: '데이터 완성도',
+        value: `${formatNumberKR(qualityAverage)}%`,
+        meta: `위치 ${formatNumberKR(quality.location_rate || 0)} · 업무그룹 ${formatNumberKR(quality.work_group_rate || 0)}`,
+        tone: qualityAverage >= 85 ? 'quality' : qualityAverage >= 60 ? 'watch' : 'risk',
+      },
+    ];
+    dashboardHeroSummaryEl.innerHTML = cards
+      .map(
+        (card) => `
+          <article class="dashboard-hero-card tone-${card.tone}">
+            <div class="dashboard-hero-label">${escapeHtml(card.label)}</div>
+            <div class="dashboard-hero-value">${escapeHtml(card.value)}</div>
+            <div class="dashboard-hero-meta">${escapeHtml(card.meta)}</div>
+          </article>
+        `
+      )
+      .join('');
+  };
+
   const applyDashboardView = (view) => {
     dashboardState.view = view;
     const sections = document.querySelectorAll('[data-dashboard-views]');
@@ -721,7 +1271,7 @@ function initDashboard() {
         .split(',')
         .map((v) => v.trim())
         .filter(Boolean);
-      const visible = view === 'all' || views.includes(view) || views.includes('all');
+      const visible = view === 'all' ? true : views.includes(view);
       section.classList.toggle('hidden', !visible);
     });
     const buttons = dashboardViewSwitchEl?.querySelectorAll('button[data-dashboard-view]') || [];
@@ -730,6 +1280,7 @@ function initDashboard() {
       button.classList.toggle('active', active);
       button.setAttribute('aria-selected', active ? 'true' : 'false');
     });
+    renderDashboardCommand(dashboardState.monitor);
   };
 
   const renderKpis = (summary, monitor) => {
@@ -1129,6 +1680,7 @@ function initDashboard() {
       ]);
       dashboardState.monitor = monitor;
       dashboardState.riskWeights = { ...dashboardState.riskWeights, ...(riskWeights || {}) };
+      renderDashboardCommand(monitor);
       renderKpis(monitor.summary, monitor);
       renderStatusMix(monitor.status_distribution, Number(monitor.summary.total_assets || 0));
       renderMetricList(statusDistListEl, monitor.status_distribution);
@@ -1166,6 +1718,7 @@ function initDashboard() {
   riskWeightBtn?.addEventListener('click', openRiskWeightModal);
 
   refreshBtn?.addEventListener('click', refresh);
+  renderDashboardCommand(null);
   applyDashboardView('all');
   refresh();
 }

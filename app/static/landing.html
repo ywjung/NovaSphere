@@ -159,11 +159,6 @@
         const authLink = document.getElementById('landingAuthLink');
         const ctaAuthLink = document.getElementById('landingCtaAuthLink');
         if (!authLink || !ctaAuthLink) return;
-        const hasSession = document.cookie
-          .split(';')
-          .map((item) => item.trim())
-          .some((item) => item.startsWith('itam_session='));
-        if (!hasSession) return;
         try {
           const res = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
           if (!res.ok) return;

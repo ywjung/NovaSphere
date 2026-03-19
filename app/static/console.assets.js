@@ -7,6 +7,7 @@ const { getAssetStatusBadgeClass } = window.ITAMCommon;
 function initAssetCreatePage() {
   const form = document.getElementById('assetForm');
   if (!form) return;
+  const dynamicFieldSections = document.getElementById('assetDynamicFieldSections');
   const createRefLabelDefaults = {
     'asset-type': '자산유형',
     'asset-status': '자산상태',
@@ -16,6 +17,94 @@ function initAssetCreatePage() {
     'work-group': '업무그룹',
     'stock-type': '수량기준',
     'renewal-cycle': '임차',
+  };
+  const createSectionLabelDefaults = {
+    basic: '기본 식별 정보',
+    classification: '분류/기준정보',
+    network: '운영/네트워크 정보',
+    contract: '계약/상태 정보',
+    misc: '추가 정보',
+    general: '추가 정보',
+  };
+  const createCustomReferenceAliases = {
+    category_class: ['자산분류', '카테고리'],
+    lease_type: ['임차', '갱신주기'],
+    internet_contact: ['인터넷접점 대상여부', '인터넷접점대상여부', '인터넷접점'],
+    asset_ownership: ['자산소유'],
+    ownership: ['자산소유권', '소유권', '벤더'],
+    quantity_basis: ['수량기준', '재고형태', '재고 형태'],
+  };
+  const supplementalNoteFields = [
+    ['고정자산번호', 'fixed_asset_number'],
+    ['번호', 'line_no'],
+    ['자산소유', 'asset_ownership'],
+    ['HOSTNAME', 'hostname'],
+    ['운영IP', 'operating_ip'],
+    ['기타IP', 'other_ip'],
+    ['수량', 'quantity'],
+    ['공제회담당', 'union_manager'],
+    ['유지관리담당', 'maintenance_manager'],
+    ['유지보수상태', 'maintenance_status'],
+    ['상세위치', 'location_detail'],
+    ['RACK', 'rack'],
+    ['제작사', 'manufacturer'],
+    ['도입사업명', 'project_name'],
+    ['모/자 구분', 'parent_child_type'],
+    ['OS', 'os_name'],
+    ['SW Version', 'sw_version'],
+    ['CPU Model', 'cpu_model'],
+    ['CPU코어', 'cpu_core'],
+    ['메모리(최대)', 'memory_max'],
+    ['메모리(사용)', 'memory_used'],
+    ['메모리(최대뱅크)', 'memory_bank_max'],
+    ['메모리(사용뱅크)', 'memory_bank_used'],
+    ['디스크(최대)', 'disk_max'],
+    ['디스크(사용)', 'disk_used'],
+    ['NIC1IP', 'nic1_ip'],
+    ['VIP1', 'vip1'],
+    ['MACHINE TYPE', 'machine_type'],
+    ['비고', 'remark'],
+    ['담당엔지니어', 'engineer'],
+    ['유지관리업체', 'maintenance_company'],
+    ['사용용도', 'usage_purpose'],
+  ];
+  const structuredMetaKeys = new Set([
+    ...supplementalNoteFields.map(([label]) => label),
+    '인터넷접점대상여부',
+    '자산소유권',
+    '자산분류',
+    '수량기준',
+    '임차',
+    '메모',
+  ]);
+  const staticFieldNameByFieldKey = {
+    asset_tag: 'asset_tag',
+    fixed_asset_number: 'fixed_asset_number',
+    name: 'name',
+    asset_type: 'asset_type',
+    status: 'status',
+    category_id: 'category_id',
+    vendor_id: 'vendor_id',
+    location_id: 'location_id',
+    work_group_id: 'work_group_id',
+    stock_type_id: 'stock_type_id',
+    asset_ownership: 'asset_ownership',
+    ownership_name: 'ownership_ref',
+    hostname: 'hostname',
+    operating_ip: 'operating_ip',
+    other_ip: 'other_ip',
+    manufacturer: 'manufacturer',
+    maintenance_company: 'maintenance_company',
+    serial_number: 'serial_number',
+    model_number: 'model_number',
+    license_plan: 'sw_version',
+    purchase_date: 'purchase_date',
+    purchase_cost: 'purchase_cost',
+    warranty_expiry: 'warranty_expiry',
+    contract_start_date: 'contract_start_date',
+    contract_end_date: 'contract_end_date',
+    renewal_cycle: 'renewal_cycle',
+    notes: 'notes_input',
   };
 
   const internetContactSelect = document.getElementById('internetContactSelect');
@@ -29,129 +118,332 @@ function initAssetCreatePage() {
   const locationSelect = document.getElementById('locationSelect');
   const workGroupSelect = document.getElementById('workGroupSelect');
   const renewalCycleSelect = document.getElementById('renewalCycleSelect');
-  const syncCreateReferences = () =>
-    Promise.all([
-      loadReferenceOptions({
-        categorySelect,
-        vendorSelect,
-        locationSelect,
-        workGroupSelect,
-        stockTypeSelect,
-        assetTypeSelect,
-        assetStatusSelect,
-        renewalCycleSelect,
-      }),
-      api('/api/v1/reference-tabs/labels').catch(() => ({ labels: {} })),
-    ])
-      .then(async ([refs, labelResp]) => {
-      const refLabels = { ...createRefLabelDefaults, ...(labelResp?.labels || {}) };
-      if (categorySelect?.options[0]) categorySelect.options[0].textContent = refLabels.category || createRefLabelDefaults.category;
-      if (assetTypeSelect?.options[0]) assetTypeSelect.options[0].textContent = refLabels['asset-type'] || createRefLabelDefaults['asset-type'];
-      if (assetStatusSelect?.options[0]) assetStatusSelect.options[0].textContent = refLabels['asset-status'] || createRefLabelDefaults['asset-status'];
-      if (vendorSelect?.options[0]) vendorSelect.options[0].textContent = refLabels.vendor || createRefLabelDefaults.vendor;
-      if (locationSelect?.options[0]) locationSelect.options[0].textContent = refLabels.location || createRefLabelDefaults.location;
-      if (workGroupSelect?.options[0]) workGroupSelect.options[0].textContent = refLabels['work-group'] || createRefLabelDefaults['work-group'];
-      if (stockTypeSelect?.options[0]) stockTypeSelect.options[0].textContent = refLabels['stock-type'] || createRefLabelDefaults['stock-type'];
-      if (renewalCycleSelect?.options[0]) renewalCycleSelect.options[0].textContent = refLabels['renewal-cycle'] || createRefLabelDefaults['renewal-cycle'];
-      if (stockTypeSelect) stockTypeSelect.dataset.source = 'stock';
-      const customRefItems = await loadCustomReferenceItemsByTabNameMap({
-        category_class: ['자산분류', '카테고리'],
-        lease_type: ['임차', '갱신주기'],
-        internet_contact: ['인터넷접점 대상여부', '인터넷접점대상여부', '인터넷접점'],
-        asset_ownership: ['자산소유'],
-        ownership: ['자산소유권', '소유권', '벤더'],
-        quantity_basis: ['수량기준', '재고형태', '재고 형태'],
-      }).catch(() => ({}));
+  let createContext = { field_layout: [], reference_catalog: { custom_tabs: [] } };
 
-      const categoryClassItems = customRefItems.category_class?.items || [];
-      const categoryLabel = customRefItems.category_class?.tab?.name || refLabels.category || createRefLabelDefaults.category;
-      if (categorySelect && categoryClassItems.length > 0) {
-        const byName = new Map((refs.categories || []).map((row) => [row.name, row.id]));
-        categorySelect.innerHTML =
-          `<option value="">${categoryLabel}</option>` +
-          categoryClassItems
-            .map((item) => {
-              const linkedCategoryId = byName.get(item.name);
-              const value = linkedCategoryId ? String(linkedCategoryId) : `custom:${item.name}`;
-              return `<option value="${value}">${item.name}</option>`;
-            })
-            .join('');
+  const fillSelectWithRows = (selectEl, defaultLabel, rows, valueGetter = (row) => row?.id, labelGetter = (row) => row?.name) => {
+    if (!selectEl) return;
+    const previousValue = selectEl.value;
+    selectEl.replaceChildren();
+    const defaultOption = document.createElement('option');
+    defaultOption.value = '';
+    defaultOption.textContent = defaultLabel;
+    selectEl.append(defaultOption);
+    for (const row of rows || []) {
+      const option = document.createElement('option');
+      option.value = String(valueGetter(row) ?? '');
+      option.textContent = String(labelGetter(row) ?? '');
+      selectEl.append(option);
+    }
+    if (previousValue && Array.from(selectEl.options).some((option) => option.value === previousValue)) {
+      selectEl.value = previousValue;
+    }
+  };
+
+  const resolveCustomReferenceItemsFromCatalog = (catalog, nameMap) => {
+    const tabs = Array.isArray(catalog?.custom_tabs) ? catalog.custom_tabs : [];
+    const tabByNormalized = new Map(tabs.map((tab) => [normalizeTabName(tab.name), tab]));
+    const resolveTab = (rawNames) => {
+      const aliases = (Array.isArray(rawNames) ? rawNames : [rawNames]).map((name) => normalizeTabName(name)).filter(Boolean);
+      if (aliases.length === 0) return null;
+      for (const alias of aliases) {
+        const exact = tabByNormalized.get(alias);
+        if (exact) return exact;
       }
+      return tabs.find((tab) => {
+        const normalizedTab = normalizeTabName(tab.name);
+        return aliases.some((alias) => normalizedTab.includes(alias) || alias.includes(normalizedTab));
+      }) || null;
+    };
+    const result = {};
+    Object.entries(nameMap).forEach(([key, names]) => {
+      const tab = resolveTab(names);
+      if (!tab) return;
+      result[key] = { tab, items: Array.isArray(tab.items) ? tab.items : [] };
+    });
+    return result;
+  };
 
-      const leaseTypeItems = customRefItems.lease_type?.items || [];
-      const renewalCycleLabel = customRefItems.lease_type?.tab?.name || refLabels['renewal-cycle'] || createRefLabelDefaults['renewal-cycle'];
-      if (renewalCycleSelect && leaseTypeItems.length > 0) {
-        const byName = new Set((refs.renewalCycles || []).map((row) => row.name));
-        renewalCycleSelect.innerHTML =
-          `<option value="">${escapeHtml(renewalCycleLabel)}</option>` +
-          leaseTypeItems
-            .map((item) => {
-              const value = byName.has(item.name) ? item.name : `custom:${item.name}`;
-              return `<option value="${escapeHtml(value)}">${escapeHtml(item.name)}</option>`;
-            })
-            .join('');
-      }
+  const resolveReferenceRowsForField = (fieldDefinition, referenceCatalog) => {
+    if (!fieldDefinition) return [];
+    const source = String(fieldDefinition.options_source || '').trim();
+    if (!source || source === 'none') return [];
+    const simpleSourceMap = {
+      categories: referenceCatalog.categories || [],
+      vendors: referenceCatalog.vendors || [],
+      locations: referenceCatalog.locations || [],
+      work_groups: referenceCatalog.work_groups || [],
+      stock_types: referenceCatalog.stock_types || [],
+      asset_types: referenceCatalog.asset_types || [],
+      asset_statuses: referenceCatalog.asset_statuses || [],
+      renewal_cycles: referenceCatalog.renewal_cycles || [],
+    };
+    if (simpleSourceMap[source]) return simpleSourceMap[source];
+    if (source !== 'custom_reference_items') return [];
+    const matched = resolveCustomReferenceItemsFromCatalog(referenceCatalog, {
+      target: [fieldDefinition.options_source_key || fieldDefinition.label || fieldDefinition.field_key],
+    });
+    return matched.target?.items || [];
+  };
 
-      const internetItems = customRefItems.internet_contact?.items || [];
-      const internetLabel = customRefItems.internet_contact?.tab?.name || '인터넷접점 대상여부';
-      if (internetContactSelect && internetItems.length > 0) {
-        internetContactSelect.innerHTML = `<option value="">${escapeHtml(internetLabel)}</option>` + optionMarkupByName(internetItems);
-      }
+  const sectionLabelForField = (sectionKey) => {
+    const normalized = String(sectionKey || '').trim();
+    if (!normalized) return createSectionLabelDefaults.general;
+    return (
+      createSectionLabelDefaults[normalized] ||
+      normalized
+        .split(/[_-]/)
+        .filter(Boolean)
+        .map((chunk) => chunk.charAt(0).toUpperCase() + chunk.slice(1))
+        .join(' ')
+    );
+  };
 
-      const assetOwnershipItems = customRefItems.asset_ownership?.items || [];
-      const assetOwnershipLabel = customRefItems.asset_ownership?.tab?.name || '자산소유';
-      if (assetOwnershipSelect) {
-        assetOwnershipSelect.innerHTML =
-          `<option value="">${escapeHtml(assetOwnershipLabel)}</option>` +
-          (assetOwnershipItems.length > 0 ? optionMarkupByName(assetOwnershipItems) : '');
-      }
+  const updateFieldPresentation = (fieldDefinition) => {
+    const fieldName = staticFieldNameByFieldKey[fieldDefinition.field_key];
+    if (!fieldName) return;
+    const fieldEl = form.elements.namedItem(fieldName);
+    if (!(fieldEl instanceof HTMLElement)) return;
+    const labelEl = fieldEl.closest('.field-with-label')?.querySelector('.field-label');
+    if (labelEl instanceof HTMLElement) {
+      const suffix = fieldDefinition.options_source && fieldDefinition.options_source !== 'none' ? ' (기준정보)' : '';
+      labelEl.textContent = `${fieldDefinition.label}${suffix}`;
+    }
+    if ('required' in fieldEl) fieldEl.required = Boolean(fieldDefinition.is_required);
+    if ((fieldEl instanceof HTMLInputElement || fieldEl instanceof HTMLTextAreaElement) && !fieldEl.placeholder) {
+      fieldEl.placeholder = fieldDefinition.label;
+    }
+  };
 
-      const ownershipItems = customRefItems.ownership?.items || [];
-      const ownershipLabelRaw = customRefItems.ownership?.tab?.name || '자산소유권';
-      const ownershipLabel =
-        normalizeTabName(ownershipLabelRaw) === normalizeTabName(refLabels.vendor || createRefLabelDefaults.vendor)
-          ? '자산소유권'
-          : ownershipLabelRaw;
-      if (ownershipRefSelect) {
-        if (ownershipItems.length > 0) {
-          ownershipRefSelect.innerHTML = `<option value="">${escapeHtml(ownershipLabel)}</option>` + optionMarkupByName(ownershipItems);
-          ownershipRefSelect.dataset.source = 'custom';
+  const renderDynamicFieldSections = (fieldLayout, referenceCatalog) => {
+    if (!dynamicFieldSections) return;
+    const previousValues = Object.fromEntries(
+      Array.from(dynamicFieldSections.querySelectorAll('[data-dynamic-asset-field="1"]')).map((el) => [
+        el.getAttribute('data-meta-key') || '',
+        el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement ? el.value : '',
+      ])
+    );
+    dynamicFieldSections.replaceChildren();
+    const extraFields = (fieldLayout || []).filter((fieldDefinition) => {
+      if (fieldDefinition.storage_kind !== 'meta' || !fieldDefinition.is_active) return false;
+      if (staticFieldNameByFieldKey[fieldDefinition.field_key]) return false;
+      const metaKey = String(fieldDefinition.meta_key || fieldDefinition.field_key || '').trim();
+      return metaKey && !structuredMetaKeys.has(metaKey);
+    });
+    if (extraFields.length === 0) return;
+
+    const groupedFields = new Map();
+    extraFields.forEach((fieldDefinition) => {
+      const sectionKey = String(fieldDefinition.section_key || 'general').trim() || 'general';
+      if (!groupedFields.has(sectionKey)) groupedFields.set(sectionKey, []);
+      groupedFields.get(sectionKey).push(fieldDefinition);
+    });
+
+    const introTitle = document.createElement('div');
+    introTitle.className = 'form-section-title';
+    introTitle.textContent = '추가 정의 필드';
+    dynamicFieldSections.append(introTitle);
+
+    groupedFields.forEach((rows, sectionKey) => {
+      const sectionTitle = document.createElement('div');
+      sectionTitle.className = 'form-section-title';
+      sectionTitle.textContent = sectionLabelForField(sectionKey);
+      dynamicFieldSections.append(sectionTitle);
+
+      rows.forEach((fieldDefinition) => {
+        const metaKey = String(fieldDefinition.meta_key || fieldDefinition.field_key || '').trim();
+        if (!metaKey) return;
+        const wrapper = document.createElement('div');
+        wrapper.className = 'field-with-label';
+        const labelEl = document.createElement('label');
+        labelEl.className = 'field-label';
+        labelEl.textContent = fieldDefinition.label;
+        const fieldId = `assetDynamicField-${fieldDefinition.id}`;
+        labelEl.htmlFor = fieldId;
+
+        const optionRows = resolveReferenceRowsForField(fieldDefinition, referenceCatalog);
+        let inputEl;
+        if (fieldDefinition.input_type === 'textarea' || fieldDefinition.data_type === 'multiline') {
+          inputEl = document.createElement('textarea');
+        } else if (fieldDefinition.input_type === 'select') {
+          inputEl = document.createElement('select');
+          const defaultOption = document.createElement('option');
+          defaultOption.value = '';
+          defaultOption.textContent = fieldDefinition.label;
+          inputEl.append(defaultOption);
+          optionRows.forEach((row) => {
+            const option = document.createElement('option');
+            option.value = String(row?.name || '');
+            option.textContent = String(row?.name || '');
+            inputEl.append(option);
+          });
+          if (optionRows.length === 0 && fieldDefinition.options_source !== 'none') {
+            inputEl.title = '연결된 기준정보 값이 아직 없습니다.';
+          }
         } else {
-          ownershipRefSelect.innerHTML = `<option value="">${escapeHtml(ownershipLabel)}</option>`;
-          ownershipRefSelect.dataset.source = 'none';
+          inputEl = document.createElement('input');
+          inputEl.type = fieldDefinition.input_type === 'date' ? 'date' : fieldDefinition.input_type === 'number' ? 'number' : 'text';
         }
+        inputEl.id = fieldId;
+        inputEl.setAttribute('data-dynamic-asset-field', '1');
+        inputEl.setAttribute('data-meta-key', metaKey);
+        inputEl.setAttribute('data-field-label', fieldDefinition.label);
+        inputEl.required = Boolean(fieldDefinition.is_required);
+        if (inputEl instanceof HTMLInputElement || inputEl instanceof HTMLTextAreaElement) {
+          inputEl.placeholder = fieldDefinition.label;
+        }
+        if (Object.prototype.hasOwnProperty.call(previousValues, metaKey)) {
+          inputEl.value = previousValues[metaKey];
+        }
+        wrapper.append(labelEl, inputEl);
+        dynamicFieldSections.append(wrapper);
+      });
+    });
+  };
+
+  const applyCreateContext = (context) => {
+    createContext = context || { field_layout: [], reference_catalog: { custom_tabs: [] } };
+    const fieldLayout = Array.isArray(createContext.field_layout) ? createContext.field_layout : [];
+    const referenceCatalog = createContext.reference_catalog || {};
+    const refLabels = { ...createRefLabelDefaults, ...(referenceCatalog.labels || {}) };
+    const refs = {
+      categories: referenceCatalog.categories || [],
+      vendors: referenceCatalog.vendors || [],
+      locations: referenceCatalog.locations || [],
+      workGroups: referenceCatalog.work_groups || [],
+      stockTypes: referenceCatalog.stock_types || [],
+      assetTypes: referenceCatalog.asset_types || [],
+      assetStatuses: referenceCatalog.asset_statuses || [],
+      renewalCycles: referenceCatalog.renewal_cycles || [],
+    };
+
+    fillSelectWithRows(categorySelect, refLabels.category || createRefLabelDefaults.category, refs.categories);
+    fillSelectWithRows(vendorSelect, refLabels.vendor || createRefLabelDefaults.vendor, refs.vendors);
+    fillSelectWithRows(locationSelect, refLabels.location || createRefLabelDefaults.location, refs.locations);
+    fillSelectWithRows(workGroupSelect, refLabels['work-group'] || createRefLabelDefaults['work-group'], refs.workGroups);
+    fillSelectWithRows(stockTypeSelect, refLabels['stock-type'] || createRefLabelDefaults['stock-type'], refs.stockTypes);
+    fillSelectWithRows(assetTypeSelect, refLabels['asset-type'] || createRefLabelDefaults['asset-type'], refs.assetTypes, (row) => row?.name, (row) => row?.name);
+    fillSelectWithRows(assetStatusSelect, refLabels['asset-status'] || createRefLabelDefaults['asset-status'], refs.assetStatuses, (row) => row?.name, (row) => row?.name);
+    fillSelectWithRows(renewalCycleSelect, refLabels['renewal-cycle'] || createRefLabelDefaults['renewal-cycle'], refs.renewalCycles, (row) => row?.name, (row) => row?.name);
+    if (stockTypeSelect) stockTypeSelect.dataset.source = 'stock';
+
+    const customRefItems = resolveCustomReferenceItemsFromCatalog(referenceCatalog, createCustomReferenceAliases);
+    const categoryClassItems = customRefItems.category_class?.items || [];
+    const categoryLabel = customRefItems.category_class?.tab?.name || refLabels.category || createRefLabelDefaults.category;
+    if (categorySelect && categoryClassItems.length > 0) {
+      const previousValue = categorySelect.value;
+      const byName = new Map(refs.categories.map((row) => [row.name, row.id]));
+      categorySelect.innerHTML =
+        `<option value="">${escapeHtml(categoryLabel)}</option>` +
+        categoryClassItems
+          .map((item) => {
+            const linkedCategoryId = byName.get(item.name);
+            const value = linkedCategoryId ? String(linkedCategoryId) : `custom:${item.name}`;
+            return `<option value="${escapeHtml(value)}">${escapeHtml(item.name)}</option>`;
+          })
+          .join('');
+      if (previousValue && Array.from(categorySelect.options).some((option) => option.value === previousValue)) {
+        categorySelect.value = previousValue;
       }
+    }
 
-      const quantityBasisItems = customRefItems.quantity_basis?.items || [];
-      const quantityLabel = customRefItems.quantity_basis?.tab?.name || refLabels['stock-type'] || createRefLabelDefaults['stock-type'];
-      if (stockTypeSelect && quantityBasisItems.length > 0) {
-        const byName = new Map((refs.stockTypes || []).map((row) => [row.name, row.id]));
-        stockTypeSelect.innerHTML =
-          `<option value="">${escapeHtml(quantityLabel)}</option>` +
-          quantityBasisItems
-            .map((item) => {
-              const linkedStockId = byName.get(item.name);
-              const value = linkedStockId ? String(linkedStockId) : `custom:${item.name}`;
-              return `<option value="${escapeHtml(value)}">${escapeHtml(item.name)}</option>`;
-            })
-            .join('');
-        stockTypeSelect.dataset.source = 'custom';
+    const leaseTypeItems = customRefItems.lease_type?.items || [];
+    const renewalCycleLabel = customRefItems.lease_type?.tab?.name || refLabels['renewal-cycle'] || createRefLabelDefaults['renewal-cycle'];
+    if (renewalCycleSelect && leaseTypeItems.length > 0) {
+      const previousValue = renewalCycleSelect.value;
+      const byName = new Set(refs.renewalCycles.map((row) => row.name));
+      renewalCycleSelect.innerHTML =
+        `<option value="">${escapeHtml(renewalCycleLabel)}</option>` +
+        leaseTypeItems
+          .map((item) => {
+            const value = byName.has(item.name) ? item.name : `custom:${item.name}`;
+            return `<option value="${escapeHtml(value)}">${escapeHtml(item.name)}</option>`;
+          })
+          .join('');
+      if (previousValue && Array.from(renewalCycleSelect.options).some((option) => option.value === previousValue)) {
+        renewalCycleSelect.value = previousValue;
       }
+    }
 
-        if (assetTypeSelect) assetTypeSelect.value = '';
-        if (assetStatusSelect) assetStatusSelect.value = '';
-      })
-      .catch((e) => showToast(e.message, true));
+    const internetItems = customRefItems.internet_contact?.items || [];
+    const internetLabel = customRefItems.internet_contact?.tab?.name || '인터넷접점 대상여부';
+    if (internetContactSelect) {
+      const previousValue = internetContactSelect.value;
+      internetContactSelect.innerHTML = `<option value="">${escapeHtml(internetLabel)}</option>` + optionMarkupByName(internetItems);
+      if (previousValue && Array.from(internetContactSelect.options).some((option) => option.value === previousValue)) {
+        internetContactSelect.value = previousValue;
+      }
+    }
 
-  syncCreateReferences();
-  window.addEventListener('focus', syncCreateReferences);
+    const assetOwnershipItems = customRefItems.asset_ownership?.items || [];
+    const assetOwnershipLabel = customRefItems.asset_ownership?.tab?.name || '자산소유';
+    if (assetOwnershipSelect) {
+      const previousValue = assetOwnershipSelect.value;
+      assetOwnershipSelect.innerHTML =
+        `<option value="">${escapeHtml(assetOwnershipLabel)}</option>` +
+        (assetOwnershipItems.length > 0 ? optionMarkupByName(assetOwnershipItems) : '');
+      if (previousValue && Array.from(assetOwnershipSelect.options).some((option) => option.value === previousValue)) {
+        assetOwnershipSelect.value = previousValue;
+      }
+    }
+
+    const ownershipItems = customRefItems.ownership?.items || [];
+    const ownershipLabelRaw = customRefItems.ownership?.tab?.name || '자산소유권';
+    const ownershipLabel =
+      normalizeTabName(ownershipLabelRaw) === normalizeTabName(refLabels.vendor || createRefLabelDefaults.vendor)
+        ? '자산소유권'
+        : ownershipLabelRaw;
+    if (ownershipRefSelect) {
+      const previousValue = ownershipRefSelect.value;
+      ownershipRefSelect.innerHTML = `<option value="">${escapeHtml(ownershipLabel)}</option>` + optionMarkupByName(ownershipItems);
+      ownershipRefSelect.dataset.source = ownershipItems.length > 0 ? 'custom' : 'none';
+      if (previousValue && Array.from(ownershipRefSelect.options).some((option) => option.value === previousValue)) {
+        ownershipRefSelect.value = previousValue;
+      }
+    }
+
+    const quantityBasisItems = customRefItems.quantity_basis?.items || [];
+    const quantityLabel = customRefItems.quantity_basis?.tab?.name || refLabels['stock-type'] || createRefLabelDefaults['stock-type'];
+    if (stockTypeSelect && quantityBasisItems.length > 0) {
+      const previousValue = stockTypeSelect.value;
+      const byName = new Map(refs.stockTypes.map((row) => [row.name, row.id]));
+      stockTypeSelect.innerHTML =
+        `<option value="">${escapeHtml(quantityLabel)}</option>` +
+        quantityBasisItems
+          .map((item) => {
+            const linkedStockId = byName.get(item.name);
+            const value = linkedStockId ? String(linkedStockId) : `custom:${item.name}`;
+            return `<option value="${escapeHtml(value)}">${escapeHtml(item.name)}</option>`;
+          })
+          .join('');
+      stockTypeSelect.dataset.source = 'custom';
+      if (previousValue && Array.from(stockTypeSelect.options).some((option) => option.value === previousValue)) {
+        stockTypeSelect.value = previousValue;
+      }
+    }
+
+    fieldLayout.forEach(updateFieldPresentation);
+    renderDynamicFieldSections(fieldLayout, referenceCatalog);
+  };
+
+  const syncCreateContext = async () => {
+    try {
+      const context = await api('/api/v1/assets/create-context');
+      applyCreateContext(context);
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  };
+
+  syncCreateContext();
+  window.addEventListener('focus', syncCreateContext);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') syncCreateReferences();
+    if (document.visibilityState === 'visible') syncCreateContext();
   });
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     try {
+      if (!form.reportValidity()) return;
       const fd = new FormData(form);
       const fixedAssetNumber = toNullable(fd.get('fixed_asset_number'));
       const managementNumber = toNullable(fd.get('asset_tag'));
@@ -163,40 +455,6 @@ function initAssetCreatePage() {
       if (!resolvedName && String(resolvedAssetType || '').toLowerCase() === 'pc') resolvedName = 'PC';
       if (!resolvedName) throw new Error('자산명을 입력하세요.');
 
-      const supplementalNoteFields = [
-        ['고정자산번호', 'fixed_asset_number'],
-        ['번호', 'line_no'],
-        ['자산소유', 'asset_ownership'],
-        ['HOSTNAME', 'hostname'],
-        ['운영IP', 'operating_ip'],
-        ['기타IP', 'other_ip'],
-        ['수량', 'quantity'],
-        ['공제회담당', 'union_manager'],
-        ['유지관리담당', 'maintenance_manager'],
-        ['유지보수상태', 'maintenance_status'],
-        ['상세위치', 'location_detail'],
-        ['RACK', 'rack'],
-        ['제작사', 'manufacturer'],
-        ['도입사업명', 'project_name'],
-        ['모/자 구분', 'parent_child_type'],
-        ['OS', 'os_name'],
-        ['SW Version', 'sw_version'],
-        ['CPU Model', 'cpu_model'],
-        ['CPU코어', 'cpu_core'],
-        ['메모리(최대)', 'memory_max'],
-        ['메모리(사용)', 'memory_used'],
-        ['메모리(최대뱅크)', 'memory_bank_max'],
-        ['메모리(사용뱅크)', 'memory_bank_used'],
-        ['디스크(최대)', 'disk_max'],
-        ['디스크(사용)', 'disk_used'],
-        ['NIC1IP', 'nic1_ip'],
-        ['VIP1', 'vip1'],
-        ['MACHINE TYPE', 'machine_type'],
-        ['비고', 'remark'],
-        ['담당엔지니어', 'engineer'],
-        ['유지관리업체', 'maintenance_company'],
-        ['사용용도', 'usage_purpose'],
-      ];
       const noteParts = [];
       const assetMeta = {};
       const appendMeta = (key, value) => {
@@ -267,6 +525,26 @@ function initAssetCreatePage() {
         appendMeta('메모', normalized);
       }
 
+      Array.from(form.querySelectorAll('[data-dynamic-asset-field="1"]')).forEach((fieldEl) => {
+        if (
+          !(fieldEl instanceof HTMLInputElement) &&
+          !(fieldEl instanceof HTMLSelectElement) &&
+          !(fieldEl instanceof HTMLTextAreaElement)
+        ) {
+          return;
+        }
+        const rawValue = toNullable(fieldEl.value);
+        const normalized = String(rawValue || '').trim();
+        const metaKey = String(fieldEl.dataset.metaKey || '').trim();
+        const label = String(fieldEl.dataset.fieldLabel || metaKey || '추가 필드').trim();
+        if (fieldEl.required && !normalized) {
+          throw new Error(`${label} 값을 입력하세요.`);
+        }
+        if (!metaKey || !normalized) return;
+        noteParts.push(`${metaKey}: ${normalized}`);
+        appendMeta(metaKey, normalized);
+      });
+
       const payload = {
         asset_tag: resolvedAssetTag,
         fixed_asset_number: fixedAssetNumber,
@@ -300,6 +578,7 @@ function initAssetCreatePage() {
       await api('/api/v1/assets', { method: 'POST', body: JSON.stringify(payload) });
       showToast('자산이 등록되었습니다');
       form.reset();
+      await syncCreateContext();
     } catch (e) {
       showToast(e.message, true);
     }
@@ -371,6 +650,14 @@ function initAssetListPage() {
     location: '위치',
     'work-group': '업무그룹',
     'stock-type': '수량기준',
+  };
+  const listCustomReferenceAliases = {
+    category_class: ['자산분류', '카테고리'],
+    lease_type: ['임차', '갱신주기'],
+    internet_contact: ['인터넷접점 대상여부', '인터넷접점대상여부', '인터넷접점'],
+    ownership: ['자산소유권', '소유권', '벤더'],
+    asset_ownership: ['자산소유'],
+    quantity_basis: ['수량기준', '재고형태', '재고 형태'],
   };
   let refLabels = { ...refLabelDefaults };
   const editNoteFieldMap = {
@@ -498,6 +785,7 @@ function initAssetListPage() {
   const memoState = { assetId: null };
   const detailState = { asset: null };
   const editState = { assetId: null, rawNotes: '', notesInputBaseline: '', assetMeta: null };
+  let assetFieldLayout = [];
   let customRefItems = {};
   let dynamicFilters = [];
   let activeSortKey = sortBy?.value || 'id';
@@ -505,6 +793,7 @@ function initAssetListPage() {
   let currentPage = 1;
   let currentPageSize = Number(pageSizeSelect?.value || 50) || 50;
   let currentTotal = 0;
+  let hasLoadedContext = false;
   const isAllPageSizeMode = () => String(pageSizeSelect?.value || '') === 'all';
   const headerSortDefs = [
     { el: thFixedAsset, key: 'fixed_asset_number' },
@@ -522,7 +811,52 @@ function initAssetListPage() {
     { el: thWorkGroup, key: 'work_group' },
     { el: thStockType, key: 'stock_type' },
   ];
-  const serverSortableKeys = new Set(['id', 'asset_tag', 'name', 'asset_type', 'status', 'purchase_date', 'purchase_cost', 'contract_end_date', 'created_at']);
+  const serverSortableKeys = new Set([
+    'id',
+    'fixed_asset_number',
+    'asset_tag',
+    'name',
+    'serial_number',
+    'model_number',
+    'asset_type',
+    'status',
+    'category',
+    'vendor',
+    'ownership_ref',
+    'asset_ownership',
+    'location',
+    'work_group',
+    'stock_type',
+    'purchase_date',
+    'purchase_cost',
+    'contract_end_date',
+    'created_at',
+  ]);
+  const resolveCustomReferenceItemsFromListContext = (catalog) => {
+    const tabs = Array.isArray(catalog?.custom_tabs) ? catalog.custom_tabs : [];
+    const tabByNormalized = new Map(tabs.map((tab) => [normalizeTabName(tab.name), tab]));
+    const resolveTab = (rawNames) => {
+      const aliases = (Array.isArray(rawNames) ? rawNames : [rawNames]).map((name) => normalizeTabName(name)).filter(Boolean);
+      if (aliases.length === 0) return null;
+      for (const alias of aliases) {
+        const exact = tabByNormalized.get(alias);
+        if (exact) return exact;
+      }
+      return (
+        tabs.find((tab) => {
+          const normalizedTab = normalizeTabName(tab.name);
+          return aliases.some((alias) => normalizedTab.includes(alias) || alias.includes(normalizedTab));
+        }) || null
+      );
+    };
+    const result = {};
+    Object.entries(listCustomReferenceAliases).forEach(([key, names]) => {
+      const tab = resolveTab(names);
+      if (!tab) return;
+      result[key] = { tab, items: Array.isArray(tab.items) ? tab.items : [] };
+    });
+    return result;
+  };
   const getOwnershipRefLabel = () => {
     const raw = customRefItems.ownership?.tab?.name || '자산소유권';
     return normalizeTabName(raw) === normalizeTabName(refLabels.vendor || refLabelDefaults.vendor) ? '자산소유권' : raw;
@@ -624,90 +958,12 @@ function initAssetListPage() {
       const previous = prevValues.get(row.tab.id);
       if (previous && row.items.some((item) => item.name === previous)) select.value = previous;
       select.addEventListener('change', () => {
+        currentPage = 1;
         updateFilterToggleLabel();
         refresh();
       });
       advancedFiltersWrap.appendChild(select);
       dynamicFilters.push({ tab: row.tab, el: select });
-    });
-  };
-
-  const normalizeSortValue = (value) => String(value ?? '').trim();
-  const compareSortValues = (a, b, order, numeric = false) => {
-    const avRaw = normalizeSortValue(a);
-    const bvRaw = normalizeSortValue(b);
-    const avEmpty = !avRaw || avRaw === '-';
-    const bvEmpty = !bvRaw || bvRaw === '-';
-    if (avEmpty && bvEmpty) return 0;
-    if (avEmpty) return 1;
-    if (bvEmpty) return -1;
-    let result = 0;
-    if (numeric) {
-      const an = Number(avRaw);
-      const bn = Number(bvRaw);
-      result = (Number.isFinite(an) ? an : 0) - (Number.isFinite(bn) ? bn : 0);
-    } else {
-      result = avRaw.localeCompare(bvRaw, 'ko', { numeric: true, sensitivity: 'base' });
-    }
-    return order === 'asc' ? result : -result;
-  };
-
-  const getSortValueFromAsset = (asset, key) => {
-    const map = getStructuredMapFromAsset(asset);
-    const categoryLabel = customRefItems.category_class?.tab?.name;
-    const quantityLabel = customRefItems.quantity_basis?.tab?.name;
-    switch (key) {
-      case 'id':
-        return asset.id;
-      case 'fixed_asset_number':
-        return getNoteValue(map, '고정자산번호');
-      case 'asset_tag':
-        return asset.asset_tag;
-      case 'name':
-        return asset.name;
-      case 'serial_number':
-        return asset.serial_number;
-      case 'model_number':
-        return asset.model_number;
-      case 'asset_type':
-        return assetTypeLabelMap[asset.asset_type] || asset.asset_type;
-      case 'status':
-        return statusLabelMap[asset.status] || asset.status;
-      case 'category':
-        return getNoteValue(map, '자산분류', categoryLabel) || refName(refs.categories, asset.category_id);
-      case 'vendor':
-        return refName(refs.vendors, asset.vendor_id);
-      case 'ownership_ref':
-        return asset.ownership_name || getNoteValue(map, '자산소유권', customRefItems.ownership?.tab?.name);
-      case 'asset_ownership':
-        return asset.asset_ownership || getNoteValue(map, '자산소유');
-      case 'location':
-        return refName(refs.locations, asset.location_id);
-      case 'work_group':
-        return refName(refs.workGroups, asset.work_group_id);
-      case 'stock_type':
-        return getNoteValue(map, '수량기준', quantityLabel) || refName(refs.stockTypes, asset.stock_type_id);
-      case 'purchase_date':
-        return asset.purchase_date;
-      case 'purchase_cost':
-        return asset.purchase_cost;
-      case 'contract_end_date':
-        return asset.contract_end_date;
-      case 'created_at':
-        return asset.created_at;
-      default:
-        return asset.id;
-    }
-  };
-
-  const sortAssets = (assets) => {
-    const key = activeSortKey || sortBy?.value || 'id';
-    const order = activeSortOrder || sortOrder?.value || 'desc';
-    const numericKeys = new Set(['id', 'purchase_cost']);
-    return [...(assets || [])].sort((a, b) => {
-      const av = getSortValueFromAsset(a, key);
-      const bv = getSortValueFromAsset(b, key);
-      return compareSortValues(av, bv, order, numericKeys.has(key));
     });
   };
 
@@ -742,7 +998,7 @@ function initAssetListPage() {
     return filters.filter((row) => String(row.key || '').trim() && String(row.value || '').trim());
   };
 
-  const queryString = ({ includePage = false, includeNoteFilters = true, page = null, pageSize = null } = {}) => {
+  const queryString = ({ includePage = false, includeNoteFilters = true, page = null, pageSize = null, forcePage = false } = {}) => {
     const p = new URLSearchParams();
     if (searchInput.value.trim()) p.set('q', searchInput.value.trim());
     if (typeFilter.value) p.set('asset_type', typeFilter.value);
@@ -755,7 +1011,7 @@ function initAssetListPage() {
     if (includeNoteFilters) {
       collectNoteFilters().forEach((row) => p.append('note_filter', `${row.key}: ${row.value}`));
     }
-    if (includePage && !isAllPageSizeMode()) {
+    if (includePage && (forcePage || !isAllPageSizeMode())) {
       p.set('page', String(page || currentPage));
       p.set('page_size', String(pageSize || currentPageSize));
     }
@@ -1177,6 +1433,17 @@ function initAssetListPage() {
       ['모/자 구분', getNoteValue(parsedNotes.map, '모/자 구분') || '-'],
       ['비고', getNoteValue(parsedNotes.map, '비고') || '-'],
     ];
+    const dynamicMetaRows = [];
+    const seenDynamicMetaKeys = new Set();
+    (assetFieldLayout || []).forEach((fieldDefinition) => {
+      if (!fieldDefinition || !fieldDefinition.is_active || fieldDefinition.storage_kind !== 'meta') return;
+      const metaKey = String(fieldDefinition.meta_key || fieldDefinition.field_key || '').trim();
+      if (!metaKey || structuredNoteLabelSet.has(metaKey) || seenDynamicMetaKeys.has(metaKey)) return;
+      seenDynamicMetaKeys.add(metaKey);
+      const value = getNoteValue(parsedNotes.map, metaKey);
+      if (!value) return;
+      dynamicMetaRows.push([fieldDefinition.label || metaKey, value]);
+    });
     const metaRows = [
       ['관리번호', asset.asset_tag || '-'],
       [typeLabel, assetTypeLabelMap[asset.asset_type] || asset.asset_type || '-'],
@@ -1191,6 +1458,7 @@ function initAssetListPage() {
     const operationRowsView = withFallback(operationRows);
     const specRowsView = withFallback(specRows);
     const managementRowsView = withFallback(managementRows);
+    const dynamicMetaRowsView = withFallback(dynamicMetaRows);
     const memoText = String(asset.notes || '').trim();
     const createDetailRows = (rows) => {
       const body = document.createElement('div');
@@ -1261,10 +1529,10 @@ function initAssetListPage() {
     );
     const col2 = document.createElement('div');
     col2.className = 'report-col';
-    col2.append(
-      createSection('하드웨어/시스템 사양', specRowsView),
-      createSection('관리/담당 정보', managementRowsView)
-    );
+    col2.append(createSection('하드웨어/시스템 사양', specRowsView), createSection('관리/담당 정보', managementRowsView));
+    if (dynamicMetaRowsView.length > 0) {
+      col2.append(createSection('추가 정의 필드', dynamicMetaRowsView));
+    }
     columns.append(col1, col2);
     scroll.append(columns);
 
@@ -1361,83 +1629,84 @@ function initAssetListPage() {
     printWin.document.close();
   });
 
-  const refresh = async () => {
-    try {
-      const [labelsResp, groupOrder, categories, vendors, locations, workGroups, stockTypes, assetTypes, assetStatuses, renewalCycles, allCustomRows] = await Promise.all([
-        api('/api/v1/reference-tabs/labels'),
-        api('/api/v1/reference-groups/order'),
-        api('/api/v1/categories'),
-        api('/api/v1/vendors'),
-        api('/api/v1/locations'),
-        api('/api/v1/work-groups'),
-        api('/api/v1/stock-types'),
-        api('/api/v1/asset-types'),
-        api('/api/v1/asset-statuses'),
-        api('/api/v1/renewal-cycles'),
-        loadAllCustomReferenceTabsWithItems(),
-      ]);
-      refLabels = { ...refLabelDefaults, ...(labelsResp?.labels || {}) };
-      applyReferenceLabels();
-      refs = { categories, vendors, locations, workGroups, stockTypes, assetTypes, assetStatuses, renewalCycles };
-      customRefItems = await loadCustomReferenceItemsByTabNameMap({
-        category_class: ['자산분류', '카테고리'],
-        lease_type: ['임차', '갱신주기'],
-        internet_contact: ['인터넷접점 대상여부', '인터넷접점대상여부', '인터넷접점'],
-        ownership: ['자산소유권', '소유권', '벤더'],
-        asset_ownership: ['자산소유'],
-        quantity_basis: ['수량기준', '재고형태', '재고 형태'],
-      }).catch(() => ({}));
-      if (customRefItems.category_class?.tab?.name) refLabels.category = customRefItems.category_class.tab.name;
-      if (customRefItems.quantity_basis?.tab?.name) refLabels['stock-type'] = customRefItems.quantity_basis.tab.name;
-      if (customRefItems.lease_type?.tab?.name) refLabels['renewal-cycle'] = customRefItems.lease_type.tab.name;
-      if (customRefItems.internet_contact?.tab?.name) refLabels['internet-contact'] = customRefItems.internet_contact.tab.name;
-      applyReferenceLabels();
-      setIdOrCustomFilterOptions(categoryFilter, categories, customRefItems.category_class?.items || [], refLabels.category || refLabelDefaults.category);
-      setSelectOptions(vendorFilter, vendors, refLabels.vendor || refLabelDefaults.vendor);
-      setNameFilterOptions(
-        ownershipRefFilter,
-        (customRefItems.ownership?.items || []).map((row) => row.name),
-        getOwnershipRefLabel()
-      );
-      setNameFilterOptions(
-        ownershipFilter,
-        (customRefItems.asset_ownership?.items || []).map((row) => row.name),
-        '자산소유'
-      );
-      setSelectOptions(locationFilter, locations, refLabels.location || refLabelDefaults.location);
-      setSelectOptions(workGroupFilter, workGroups, refLabels['work-group'] || refLabelDefaults['work-group']);
-      setIdOrCustomFilterOptions(stockTypeFilter, stockTypes, customRefItems.quantity_basis?.items || [], refLabels['stock-type'] || refLabelDefaults['stock-type']);
-      setCodeOptions(typeFilter, assetTypes, refLabels['asset-type'] || refLabelDefaults['asset-type'], (item) => item.name);
-      setCodeOptions(statusFilter, assetStatuses, refLabels['asset-status'] || refLabelDefaults['asset-status'], (item) => item.name);
-      syncDynamicFilters(allCustomRows, groupOrder);
-      if (isAllPageSizeMode()) {
-        const batchSize = 200;
-        let pageNo = 1;
-        let total = 0;
-        const merged = [];
-        while (pageNo <= 200) {
-          const result = await api(
-            `/api/v1/assets/page?${queryString({ includePage: true, includeNoteFilters: true, page: pageNo, pageSize: batchSize })}`
-          );
-          if (pageNo === 1) total = Number(result?.total || 0);
-          const items = Array.isArray(result?.items) ? result.items : [];
-          if (items.length === 0) break;
-          merged.push(...items);
-          if (merged.length >= total) break;
-          pageNo += 1;
-        }
-        currentTotal = total || merged.length;
-        render(sortAssets(merged));
-      } else {
-        const pageResult = await api(`/api/v1/assets/page?${queryString({ includePage: true, includeNoteFilters: true })}`);
-        currentTotal = Number(pageResult?.total || 0);
-        const items = Array.isArray(pageResult?.items) ? pageResult.items : [];
-        if (currentTotal > 0 && items.length === 0 && currentPage > 1) {
-          currentPage = Math.max(1, Math.ceil(currentTotal / Math.max(1, currentPageSize)));
-          return refresh();
-        }
-        render(sortAssets(items));
+  const applyListContext = (context) => {
+    const referenceCatalog = context?.reference_catalog || {};
+    assetFieldLayout = Array.isArray(context?.field_layout) ? context.field_layout : [];
+    refLabels = { ...refLabelDefaults, ...(referenceCatalog.labels || {}) };
+    refs = {
+      categories: referenceCatalog.categories || [],
+      vendors: referenceCatalog.vendors || [],
+      locations: referenceCatalog.locations || [],
+      workGroups: referenceCatalog.work_groups || [],
+      stockTypes: referenceCatalog.stock_types || [],
+      assetTypes: referenceCatalog.asset_types || [],
+      assetStatuses: referenceCatalog.asset_statuses || [],
+      renewalCycles: referenceCatalog.renewal_cycles || [],
+    };
+    customRefItems = resolveCustomReferenceItemsFromListContext(referenceCatalog);
+    if (customRefItems.category_class?.tab?.name) refLabels.category = customRefItems.category_class.tab.name;
+    if (customRefItems.quantity_basis?.tab?.name) refLabels['stock-type'] = customRefItems.quantity_basis.tab.name;
+    if (customRefItems.lease_type?.tab?.name) refLabels['renewal-cycle'] = customRefItems.lease_type.tab.name;
+    if (customRefItems.internet_contact?.tab?.name) refLabels['internet-contact'] = customRefItems.internet_contact.tab.name;
+    applyReferenceLabels();
+    setIdOrCustomFilterOptions(categoryFilter, refs.categories, customRefItems.category_class?.items || [], refLabels.category || refLabelDefaults.category);
+    setSelectOptions(vendorFilter, refs.vendors, refLabels.vendor || refLabelDefaults.vendor);
+    setNameFilterOptions(ownershipRefFilter, (customRefItems.ownership?.items || []).map((row) => row.name), getOwnershipRefLabel());
+    setNameFilterOptions(ownershipFilter, (customRefItems.asset_ownership?.items || []).map((row) => row.name), '자산소유');
+    setSelectOptions(locationFilter, refs.locations, refLabels.location || refLabelDefaults.location);
+    setSelectOptions(workGroupFilter, refs.workGroups, refLabels['work-group'] || refLabelDefaults['work-group']);
+    setIdOrCustomFilterOptions(stockTypeFilter, refs.stockTypes, customRefItems.quantity_basis?.items || [], refLabels['stock-type'] || refLabelDefaults['stock-type']);
+    setCodeOptions(typeFilter, refs.assetTypes, refLabels['asset-type'] || refLabelDefaults['asset-type'], (item) => item.name);
+    setCodeOptions(statusFilter, refs.assetStatuses, refLabels['asset-status'] || refLabelDefaults['asset-status'], (item) => item.name);
+    const customRows = (referenceCatalog.custom_tabs || []).map((tab) => ({ tab, items: Array.isArray(tab.items) ? tab.items : [] }));
+    syncDynamicFilters(customRows, { order: referenceCatalog.group_order || [] });
+  };
+
+  const syncListContext = async () => {
+    const context = await api('/api/v1/assets/create-context');
+    applyListContext(context);
+    hasLoadedContext = true;
+  };
+
+  const refreshRows = async () => {
+    if (!hasLoadedContext) await syncListContext();
+    if (isAllPageSizeMode()) {
+      const batchSize = 200;
+      let pageNo = 1;
+      let total = 0;
+      const merged = [];
+      while (pageNo <= 200) {
+        const result = await api(
+          `/api/v1/assets/page?${queryString({ includePage: true, includeNoteFilters: true, page: pageNo, pageSize: batchSize, forcePage: true })}`
+        );
+        if (pageNo === 1) total = Number(result?.total || 0);
+        const items = Array.isArray(result?.items) ? result.items : [];
+        if (items.length === 0) break;
+        merged.push(...items);
+        if (merged.length >= total) break;
+        pageNo += 1;
       }
+      currentTotal = total || merged.length;
+      render(merged);
+      return;
+    }
+
+    const pageResult = await api(`/api/v1/assets/page?${queryString({ includePage: true, includeNoteFilters: true })}`);
+    currentTotal = Number(pageResult?.total || 0);
+    const items = Array.isArray(pageResult?.items) ? pageResult.items : [];
+    if (currentTotal > 0 && items.length === 0 && currentPage > 1) {
+      currentPage = Math.max(1, Math.ceil(currentTotal / Math.max(1, currentPageSize)));
+      return refreshRows();
+    }
+    render(items);
+  };
+
+  const refresh = async ({ reloadContext = false } = {}) => {
+    try {
+      if (reloadContext || !hasLoadedContext) {
+        await syncListContext();
+      }
+      await refreshRows();
       syncHeaderSortUI();
       updateFilterToggleLabel();
     } catch (e) {
@@ -1445,7 +1714,7 @@ function initAssetListPage() {
     }
   };
 
-  document.getElementById('refreshAssetsBtn')?.addEventListener('click', refresh);
+  document.getElementById('refreshAssetsBtn')?.addEventListener('click', () => refresh({ reloadContext: true }));
   [typeFilter, statusFilter, categoryFilter, vendorFilter, ownershipRefFilter, ownershipFilter, locationFilter, workGroupFilter, stockTypeFilter]
     .forEach((el) =>
       el?.addEventListener('change', () => {
@@ -1826,5 +2095,10 @@ function initAssetListPage() {
     }
   });
 
-  refresh();
+  window.addEventListener('focus', () => refresh({ reloadContext: true }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refresh({ reloadContext: true });
+  });
+
+  refresh({ reloadContext: true });
 }

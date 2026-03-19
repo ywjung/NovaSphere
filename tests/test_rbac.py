@@ -121,21 +121,132 @@ def test_health_response_has_security_headers():
 def test_login_lockout_after_repeated_failures():
     with TestClient(app) as client:
         username = f"missing-{uuid4().hex[:8]}"
-        for _ in range(settings.login_max_attempts):
+        for attempt in range(settings.login_max_attempts):
             response = client.post(
                 "/login",
                 data={"username": username, "password": "wrong-pass"},
                 follow_redirects=False,
             )
             assert response.status_code == 303
-            assert response.headers.get("location") == "/login?error=1"
-        locked = client.post(
+            location = response.headers.get("location") or ""
+            if attempt < settings.login_max_attempts - 1:
+                assert "error=1" in location
+            else:
+                assert "error=locked" in location
+                assert "retry_after=" in location
+
+
+def test_login_success_redirects_to_safe_next_path():
+    with TestClient(app) as client:
+        response = client.post(
             "/login",
-            data={"username": username, "password": "wrong-pass"},
+            data={"username": "admin", "password": "admin1234!", "next": "/app/assets?page=2"},
             follow_redirects=False,
         )
-        assert locked.status_code == 303
-        assert locked.headers.get("location") == "/login?error=locked"
+
+        assert response.status_code == 303
+        assert response.headers.get("location") == "/app/assets?page=2"
+
+
+def test_login_ignores_external_next_path():
+    with TestClient(app) as client:
+        response = client.post(
+            "/login",
+            data={"username": "admin", "password": "admin1234!", "next": "https://evil.example.com/pwn"},
+            follow_redirects=False,
+        )
+
+        assert response.status_code == 303
+        assert response.headers.get("location") == "/app"
+
+
+def test_admin_user_list_exposes_management_flags():
+    with TestClient(app) as client:
+        _login(client, "admin", "admin1234!")
+
+        response = client.get("/api/v1/admin/users")
+
+        assert response.status_code == 200
+        current_admin = next(row for row in response.json() if row["username"] == "admin")
+        assert current_admin["is_current_user"] is True
+        assert current_admin["can_change_role"] is False
+        assert current_admin["can_toggle_active"] is False
+        assert current_admin["can_reset_password"] is False
+        assert current_admin["can_delete"] is False
+        assert "현재 로그인한 계정" in (current_admin["management_note"] or "")
+
+
+def test_admin_cannot_change_own_role_active_or_password_via_admin_api():
+    with TestClient(app) as client:
+        _login(client, "admin", "admin1234!")
+
+        me = client.get("/api/v1/auth/me")
+        assert me.status_code == 200
+        user_list = client.get("/api/v1/admin/users")
+        assert user_list.status_code == 200
+        admin_row = next(row for row in user_list.json() if row["username"] == me.json()["username"])
+        admin_id = admin_row["id"]
+
+        role_response = client.patch(f"/api/v1/admin/users/{admin_id}", json={"role": "user"})
+        assert role_response.status_code == 400
+        assert role_response.json()["detail"] == "현재 로그인한 계정은 권한 또는 활성 상태를 변경할 수 없습니다."
+
+        active_response = client.patch(f"/api/v1/admin/users/{admin_id}", json={"is_active": False})
+        assert active_response.status_code == 400
+        assert active_response.json()["detail"] == "현재 로그인한 계정은 권한 또는 활성 상태를 변경할 수 없습니다."
+
+        password_response = client.patch(f"/api/v1/admin/users/{admin_id}", json={"password": "AnotherPass123!"})
+        assert password_response.status_code == 400
+        assert password_response.json()["detail"] == "현재 로그인한 계정의 비밀번호는 내 정보에서 변경해주세요."
+
+
+def test_admin_create_user_rejects_username_with_whitespace():
+    with TestClient(app) as client:
+        _login(client, "admin", "admin1234!")
+
+        response = client.post(
+            "/api/v1/admin/users",
+            json={"username": "bad user", "password": "whitespace1", "role": "user", "is_active": True},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "아이디에는 공백을 포함할 수 없습니다."
+
+
+def test_auth_me_profile_update_trims_display_name():
+    with TestClient(app) as client:
+        _login(client, "admin", "admin1234!")
+        suffix = uuid4().hex[:8]
+        username = f"profile-{suffix}"
+        create_user = client.post(
+            "/api/v1/admin/users",
+            json={"username": username, "password": "profilepass1", "role": "user", "is_active": True},
+        )
+        assert create_user.status_code == 200
+        user_id = create_user.json()["id"]
+
+        client.get("/logout", follow_redirects=False)
+        _login(client, username, "profilepass1")
+
+        me_before = client.get("/api/v1/auth/me")
+        assert me_before.status_code == 200
+        assert me_before.json()["created_at"]
+        assert me_before.json()["is_default_admin"] is False
+
+        update_response = client.patch("/api/v1/auth/me", json={"display_name": "  Profile Owner  "})
+        assert update_response.status_code == 200
+        updated_payload = update_response.json()
+        assert updated_payload["display_name"] == "Profile Owner"
+        assert updated_payload["username"] == username
+
+        clear_response = client.patch("/api/v1/auth/me", json={"display_name": "   "})
+        assert clear_response.status_code == 200
+        assert clear_response.json()["display_name"] is None
+
+        client.get("/logout", follow_redirects=False)
+        _login(client, "admin", "admin1234!")
+        delete_user = client.delete(f"/api/v1/admin/users/{user_id}")
+        assert delete_user.status_code == 204
 
 
 def test_default_admin_is_not_forced_back_to_admin_or_active():
@@ -219,7 +330,9 @@ def test_auth_session_password_change_and_admin_user_crud_flow():
             follow_redirects=False,
         )
         assert old_login.status_code == 303
-        assert old_login.headers.get("location") == "/login?error=1"
+        old_login_location = old_login.headers.get("location") or ""
+        assert "error=1" in old_login_location
+        assert f"username={temp_admin_username}" in old_login_location
 
         _login(client, temp_admin_username, temp_admin_new_password)
         managed_username = f"flow-user-{suffix}"

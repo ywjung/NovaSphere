@@ -610,6 +610,41 @@ class ReferenceGroupOrderUpdate(BaseModel):
     order: list[str]
 
 
+class ReferenceGroupRead(BaseModel):
+    kind: Literal["default", "custom"]
+    name: str
+    key: str | None = None
+    id: int | None = None
+    item_count: int = 0
+    is_visible: bool = True
+    order_token: str | None = None
+
+
+class CustomReferenceTabBundleRead(CustomReferenceTabRead):
+    items: list[CustomReferenceItemRead] = []
+
+
+class ReferenceCatalogRead(BaseModel):
+    labels: dict[str, str]
+    tab_order: list[str]
+    group_order: list[str]
+    categories: list[CategoryRead]
+    vendors: list[VendorRead]
+    locations: list[LocationRead]
+    work_groups: list[WorkGroupRead]
+    stock_types: list[StockTypeRead]
+    asset_types: list[AssetTypeRead]
+    asset_statuses: list[AssetStatusRead]
+    license_statuses: list[LicenseStatusRead]
+    renewal_cycles: list[RenewalCycleRead]
+    custom_tabs: list[CustomReferenceTabBundleRead]
+
+
+class AssetCreateContextRead(BaseModel):
+    field_layout: list[AssetFieldDefinitionRead]
+    reference_catalog: ReferenceCatalogRead
+
+
 class SampleReferenceSeedResult(BaseModel):
     created_categories: int
     created_vendors: int
@@ -628,6 +663,12 @@ class AuthMeRead(BaseModel):
     role: str
     session_expires_in_seconds: int
     session_ttl_seconds: int
+    created_at: datetime
+    is_default_admin: bool = False
+
+
+class AuthProfileUpdateRequest(BaseModel):
+    display_name: str | None = None
 
 
 class UserCreate(BaseModel):
@@ -652,6 +693,13 @@ class UserRead(BaseModel):
     role: str
     is_active: bool
     created_at: datetime
+    is_current_user: bool = False
+    is_default_admin: bool = False
+    can_change_role: bool = True
+    can_toggle_active: bool = True
+    can_reset_password: bool = True
+    can_delete: bool = True
+    management_note: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

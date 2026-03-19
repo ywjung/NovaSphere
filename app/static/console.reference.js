@@ -145,23 +145,18 @@ function initReferencePage() {
     });
   };
 
-  const refreshTabLabels = async () => {
-    try {
-      const [labelResp, orderResp, groupOrderResp] = await Promise.all([
-        api('/api/v1/reference-tabs/labels'),
-        api('/api/v1/reference-tabs/order'),
-        api('/api/v1/reference-groups/order'),
-      ]);
-      tabBaseLabel = { ...tabBaseLabel, ...(labelResp?.labels || {}) };
-      if (Array.isArray(orderResp?.order) && orderResp.order.length > 0) defaultTabOrder = orderResp.order;
-      referenceGroupOrder = Array.isArray(groupOrderResp?.order) ? groupOrderResp.order.map((item) => String(item || '')) : [];
-      applyDefaultTabOrder();
-      applyTabTitles();
-      applyReferenceGroupOrder();
-      normalizeActiveTab();
-    } catch (e) {
-      showToast(e.message, true);
+  const applyReferenceCatalog = (catalog, preferredTab) => {
+    tabBaseLabel = { ...tabBaseLabel, ...(catalog?.labels || {}) };
+    if (Array.isArray(catalog?.tab_order) && catalog.tab_order.length > 0) {
+      defaultTabOrder = catalog.tab_order.map((item) => String(item || ''));
     }
+    referenceGroupOrder = Array.isArray(catalog?.group_order)
+      ? catalog.group_order.map((item) => String(item || ''))
+      : [];
+    applyDefaultTabOrder();
+    applyTabTitles();
+    applyReferenceGroupOrder();
+    normalizeActiveTab(preferredTab);
   };
 
   const isCustomItemType = (type) => typeof type === 'string' && type.startsWith('custom-items:');
@@ -361,6 +356,7 @@ function initReferencePage() {
 
   const bindDragSort = (listEl, type) => {
     if (!listEl) return;
+    if (listEl.dataset.dragSortBound === '1') return;
     let draggingEl = null;
     let dirtyOrder = false;
     let markerEl = null;
@@ -425,24 +421,25 @@ function initReferencePage() {
     };
 
     listEl.addEventListener('mousedown', onPointerDown);
+    listEl.dataset.dragSortBound = '1';
   };
 
   const refreshRefs = async () => {
     const preferredTab = tabMenu?.querySelector('.tab-btn.active')?.dataset.tab || null;
     try {
-      const [categories, vendors, locations, workGroups, stockTypes, assetTypes, assetStatuses, licenseStatuses, renewalCycles, customTabRows] = await Promise.all([
-        api('/api/v1/categories'),
-        api('/api/v1/vendors'),
-        api('/api/v1/locations'),
-        api('/api/v1/work-groups'),
-        api('/api/v1/stock-types'),
-        api('/api/v1/asset-types'),
-        api('/api/v1/asset-statuses'),
-        api('/api/v1/license-statuses'),
-        api('/api/v1/renewal-cycles'),
-        api('/api/v1/custom-reference-tabs'),
-      ]);
-      customTabs = customTabRows || [];
+      const catalog = await api('/api/v1/reference-catalog');
+      const categories = Array.isArray(catalog?.categories) ? catalog.categories : [];
+      const vendors = Array.isArray(catalog?.vendors) ? catalog.vendors : [];
+      const locations = Array.isArray(catalog?.locations) ? catalog.locations : [];
+      const workGroups = Array.isArray(catalog?.work_groups) ? catalog.work_groups : [];
+      const stockTypes = Array.isArray(catalog?.stock_types) ? catalog.stock_types : [];
+      const assetTypes = Array.isArray(catalog?.asset_types) ? catalog.asset_types : [];
+      const assetStatuses = Array.isArray(catalog?.asset_statuses) ? catalog.asset_statuses : [];
+      const licenseStatuses = Array.isArray(catalog?.license_statuses) ? catalog.license_statuses : [];
+      const renewalCycles = Array.isArray(catalog?.renewal_cycles) ? catalog.renewal_cycles : [];
+      const customTabRows = Array.isArray(catalog?.custom_tabs) ? catalog.custom_tabs : [];
+      customTabs = customTabRows.map(({ items, ...tab }) => tab);
+      applyReferenceCatalog(catalog, preferredTab);
       renderCustomTabPanels(preferredTab);
       renderReferenceList(categoryList, categories, 'categories');
       renderReferenceList(vendorList, vendors, 'vendors');
@@ -453,12 +450,9 @@ function initReferencePage() {
       renderReferenceList(assetStatusList, assetStatuses, 'asset-statuses');
       renderReferenceList(licenseStatusList, licenseStatuses, 'license-statuses');
       renderReferenceList(renewalCycleList, renewalCycles, 'renewal-cycles');
-      const customItemResults = await Promise.all(
-        customTabs.map((tab) =>
-          api(`/api/v1/custom-reference-tabs/${tab.id}/items`).then((items) => ({ tab, items }))
-        )
-      );
-      customItemResults.forEach(({ tab, items }) => {
+      customTabRows.forEach(({ id, items = [] }) => {
+        const tab = customTabs.find((row) => row.id === id);
+        if (!tab) return;
         const listEl = document.getElementById(`refCustomList-${tab.id}`);
         renderReferenceList(listEl, items, `custom-items:${tab.id}`);
         bindDragSort(listEl, `custom-items:${tab.id}`);
@@ -474,8 +468,8 @@ function initReferencePage() {
         'license-status': licenseStatuses.length,
         'renewal-cycle': renewalCycles.length,
       };
-      customItemResults.forEach(({ tab, items }) => {
-        counts[tab.key] = items.length;
+      customTabRows.forEach(({ key, items = [] }) => {
+        counts[key] = items.length;
       });
       updateTabCounts(counts);
       normalizeActiveTab(preferredTab);
@@ -661,9 +655,7 @@ function initReferencePage() {
     normalizeActiveTab(tab);
   });
 
-  refreshTabLabels().then(() => {
-    refreshRefs();
-  });
+  refreshRefs();
 }
 
 function initReferenceGroupsPage() {
@@ -706,51 +698,68 @@ function initReferenceGroupsPage() {
     groupEditCancelBtn = document.getElementById('groupEditCancelBtn');
   }
 
-  let defaultTabOrder = [
-    'asset-type',
-    'asset-status',
-    'license-status',
-    'renewal-cycle',
-    'category',
-    'vendor',
-    'location',
-    'work-group',
-    'stock-type',
-  ];
-  const defaultTabBaseLabel = {
-    'asset-type': '자산 유형',
-    'asset-status': '상태',
-    'license-status': '라이선스 상태',
-    'renewal-cycle': '갱신주기',
-    category: '카테고리',
-    vendor: '벤더',
-    location: '위치',
-    'work-group': '업무그룹',
-    'stock-type': '재고 형태',
-  };
-
   const renderGroupRows = (rows) => {
+    if (!rows.length) {
+      groupList.innerHTML = '<li class="page-sub">표시할 그룹이 없습니다.</li>';
+      return;
+    }
     groupList.innerHTML = rows
       .map((row) => {
         const safeName = escapeHtml(row.name || '');
         const kind = row.kind === 'default' ? 'default' : 'custom';
-        const orderToken = kind === 'default' ? `default:${row.key}` : `custom:${row.id}`;
+        const orderToken = String(row.order_token || '').trim();
         const itemCount = Number(row.item_count || 0);
-        return `
-        <li class="ref-item" data-group-kind="${kind}" data-default-key="${row.key || ''}" data-group-id="${row.id || ''}" data-item-count="${itemCount}" data-order-token="${orderToken}">
-          <div class="ref-row">
-            <div class="ref-main">
-              <span class="drag-handle" title="드래그하여 순서 변경" aria-label="순서 이동 핸들">
+        const isVisible = row.is_visible !== false;
+        const canManageOrder = isVisible && Boolean(orderToken);
+        const visibilityBadge = isVisible
+          ? ''
+          : '<span class="usage-badge usage-badge-muted" title="숨김 처리된 기본 그룹입니다. 복구 후 다시 사용할 수 있습니다.">숨김</span>';
+        const handleHtml = canManageOrder
+          ? `
+              <span class="drag-handle" data-draggable="1" title="드래그하여 순서 변경" aria-label="순서 이동 핸들">
                 <span class="dot-grid" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
               </span>
+            `
+          : `
+              <span class="drag-handle is-disabled" title="${isVisible ? '순서 변경 불가' : '숨김 그룹은 복구 후 이동할 수 있습니다.'}" aria-hidden="true">
+                <span class="dot-grid" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+              </span>
+            `;
+        const moveButtonAttrs = canManageOrder ? '' : ' disabled';
+        const editButton = `<button class="ghost" data-action="edit" data-kind="${kind}" data-id="${row.id || ''}" data-key="${row.key || ''}" data-name="${safeName}">✏️</button>`;
+        const orderButtons = `
+          <button class="ghost" data-action="up"${moveButtonAttrs}>⤴</button>
+          <button class="ghost" data-action="down"${moveButtonAttrs}>⤵</button>
+        `;
+        let tailButton = '';
+        if (kind === 'default' && !isVisible) {
+          tailButton = `<button class="ghost" title="복구" data-action="restore" data-key="${row.key || ''}">↺</button>`;
+        } else if (kind === 'default') {
+          const title =
+            itemCount > 0
+              ? `기준정보 ${itemCount}개가 있어 숨길 수 없습니다.`
+              : '기본 그룹 숨김';
+          tailButton = `<button class="ghost" title="${title}" data-action="delete" data-kind="${kind}" data-key="${row.key || ''}">🗑</button>`;
+        } else {
+          const title =
+            itemCount > 0
+              ? `기준정보 ${itemCount}개가 있어 삭제할 수 없습니다.`
+              : '삭제';
+          tailButton = `<button class="danger" title="${title}" data-action="delete" data-kind="${kind}" data-id="${row.id || ''}">🗑</button>`;
+        }
+        return `
+        <li class="ref-item ${isVisible ? '' : 'ref-item-muted'}" data-group-kind="${kind}" data-default-key="${row.key || ''}" data-group-id="${row.id || ''}" data-visible="${isVisible ? '1' : '0'}" data-item-count="${itemCount}" data-order-token="${canManageOrder ? orderToken : ''}">
+          <div class="ref-row">
+            <div class="ref-main">
+              ${handleHtml}
               <span class="ref-name">${safeName}</span>
               <span class="usage-badge">기준정보 ${itemCount}</span>
+              ${visibilityBadge}
             </div>
             <div class="ref-actions">
-              <button class="ghost" data-action="edit" data-kind="${kind}" data-id="${row.id || ''}" data-key="${row.key || ''}" data-name="${safeName}">✏️</button>
-              <button class="ghost" data-action="up">⤴</button>
-              <button class="ghost" data-action="down">⤵</button>
-              <button class="danger" title="삭제" data-action="delete" data-kind="${kind}" data-id="${row.id || ''}" data-key="${row.key || ''}">🗑</button>
+              ${editButton}
+              ${orderButtons}
+              ${tailButton}
             </div>
           </div>
         </li>
@@ -785,7 +794,7 @@ function initReferenceGroupsPage() {
     groupList.addEventListener('mousedown', (event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      const handle = target.closest('.drag-handle');
+      const handle = target.closest('.drag-handle[data-draggable="1"]');
       if (!handle) return;
       const item = handle.closest('.ref-item');
       if (!item || !groupList.contains(item)) return;
@@ -871,82 +880,12 @@ function initReferenceGroupsPage() {
 
   const refresh = async () => {
     try {
-      const [
-        labelsResp,
-        orderResp,
-        groupOrderResp,
-        rows,
-        categories,
-        vendors,
-        locations,
-        workGroups,
-        stockTypes,
-        assetTypes,
-        assetStatuses,
-        licenseStatuses,
-        renewalCycles,
-      ] = await Promise.all([
-        api('/api/v1/reference-tabs/labels'),
-        api('/api/v1/reference-tabs/order'),
-        api('/api/v1/reference-groups/order'),
-        api('/api/v1/custom-reference-tabs'),
-        api('/api/v1/categories'),
-        api('/api/v1/vendors'),
-        api('/api/v1/locations'),
-        api('/api/v1/work-groups'),
-        api('/api/v1/stock-types'),
-        api('/api/v1/asset-types'),
-        api('/api/v1/asset-statuses'),
-        api('/api/v1/license-statuses'),
-        api('/api/v1/renewal-cycles'),
-      ]);
-      if (Array.isArray(orderResp?.order) && orderResp.order.length > 0) defaultTabOrder = orderResp.order;
-      const labels = labelsResp?.labels || {};
-      const counts = {
-        'asset-type': assetTypes.length,
-        'asset-status': assetStatuses.length,
-        'license-status': licenseStatuses.length,
-        'renewal-cycle': renewalCycles.length,
-        category: categories.length,
-        vendor: vendors.length,
-        location: locations.length,
-        'work-group': workGroups.length,
-        'stock-type': stockTypes.length,
-      };
-      const defaultRows = defaultTabOrder.map((key) => ({
-        kind: 'default',
-        key,
-        name: labels[key] || defaultTabBaseLabel[key] || key,
-        item_count: Number(counts[key] || 0),
-      }));
-      const customRows = (rows || []).map((row) => ({
-        kind: 'custom',
-        id: row.id,
-        name: row.name,
-        item_count: Number(row.item_count || 0),
-      }));
-      const rowByToken = new Map();
-      defaultRows.forEach((row) => rowByToken.set(`default:${row.key}`, row));
-      customRows.forEach((row) => rowByToken.set(`custom:${row.id}`, row));
-      const fallbackTokens = [...defaultRows.map((row) => `default:${row.key}`), ...customRows.map((row) => `custom:${row.id}`)];
-      const incomingTokens = Array.isArray(groupOrderResp?.order) ? groupOrderResp.order.map((token) => String(token)) : [];
-      const orderedTokens = [];
-      incomingTokens.forEach((token) => {
-        if (rowByToken.has(token) && !orderedTokens.includes(token)) orderedTokens.push(token);
-      });
-      fallbackTokens.forEach((token) => {
-        if (!orderedTokens.includes(token)) orderedTokens.push(token);
-      });
-      renderGroupRows(orderedTokens.map((token) => rowByToken.get(token)).filter(Boolean));
+      const rows = await api('/api/v1/reference-groups');
+      renderGroupRows(Array.isArray(rows) ? rows : []);
     } catch (e) {
       showToast(e.message, true);
     }
   };
-
-  groupForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    groupForm.dataset.forceSubmit = '1';
-  });
 
   const createGroup = async () => {
     try {
@@ -965,13 +904,6 @@ function initReferenceGroupsPage() {
   };
 
   groupForm.addEventListener('submit', async (event) => {
-    if (groupForm.dataset.forceSubmit !== '1') return;
-    event.preventDefault();
-    groupForm.dataset.forceSubmit = '0';
-    await createGroup();
-  });
-  const groupSubmitBtn = groupForm.querySelector('button[type="submit"], button:not([type])');
-  groupSubmitBtn?.addEventListener('click', async (event) => {
     event.preventDefault();
     await createGroup();
   });
@@ -1002,8 +934,15 @@ function initReferenceGroupsPage() {
         if (kind === 'default') {
           const key = button.dataset.key;
           if (!key) return;
+          const itemCount = Number(button.closest('.ref-item')?.dataset.itemCount || 0);
+          if (itemCount > 0) {
+            await openAlertModal(`기준정보 ${itemCount}개가 있어 숨길 수 없습니다.\n기준정보가 없어야 숨길 수 있습니다.`, '숨김 불가');
+            return;
+          }
+          const confirmed = await confirmWithModal('기본 그룹을 숨길까요? 숨겨진 그룹은 나중에 다시 복구할 수 있습니다.');
+          if (!confirmed) return;
           await api(`/api/v1/reference-tabs/${key}`, { method: 'DELETE' });
-          showToast('그룹이 삭제되었습니다');
+          showToast('기본 그룹이 숨김 처리되었습니다');
           await refresh();
           return;
         }
@@ -1018,6 +957,11 @@ function initReferenceGroupsPage() {
         if (!confirmed) return;
         await api(`/api/v1/custom-reference-tabs/${id}`, { method: 'DELETE' });
         showToast('그룹이 삭제되었습니다');
+      } else if (action === 'restore') {
+        const key = String(button.dataset.key || '').trim();
+        if (!key) return;
+        await api(`/api/v1/reference-tabs/${key}/restore`, { method: 'POST' });
+        showToast('기본 그룹이 복구되었습니다');
       } else if (action === 'up' || action === 'down') {
         const item = button.closest('.ref-item');
         if (!item) return;

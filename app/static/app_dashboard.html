@@ -6,7 +6,7 @@
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=20260318c" />
     <link rel="apple-touch-icon" href="/static/favicon.svg?v=20260318c" />
     <title>NovaSphere Asset Suite · 대시보드</title>
-    <link rel="stylesheet" href="/static/console.css?v=20260318b" />
+    <link rel="stylesheet" href="/static/console.css?v=20260319k" />
   </head>
   <body data-page="dashboard">
     <div class="console-layout">
@@ -28,25 +28,31 @@
         <div class="sidebar-footer">© 2026 NovaSphere Asset Suite</div>
       </aside>
       <main class="main">
-        <section class="page-header">
-          <div>
+        <section class="page-header dashboard-command">
+          <div class="dashboard-command-copy">
+            <div class="dashboard-command-eyebrow">Control Deck</div>
             <h1>대시보드</h1>
             <div class="page-sub">운영 상태, 분포, 리스크, 최근 변경을 한 화면에서 확인합니다.</div>
+            <p class="dashboard-command-lead" id="dashboardViewNarrative">전체 관점에서 운영, 구조, 리스크 신호를 함께 살핍니다.</p>
           </div>
-          <div class="action-row">
+          <div class="dashboard-command-actions">
             <div class="dashboard-view-switch" id="dashboardViewSwitch" role="tablist" aria-label="대시보드 보기 전환">
               <button type="button" class="ghost active" data-dashboard-view="all" role="tab" aria-selected="true">전체</button>
               <button type="button" class="ghost" data-dashboard-view="overview" role="tab" aria-selected="false">개요</button>
               <button type="button" class="ghost" data-dashboard-view="operations" role="tab" aria-selected="false">운영</button>
               <button type="button" class="ghost" data-dashboard-view="risk" role="tab" aria-selected="false">리스크</button>
             </div>
-            <button class="ghost" id="dashboardRiskWeightBtn">⚖️ 리스크 가중치</button>
-            <button id="refreshDashboardBtn">🔄 새로고침</button>
+            <div class="dashboard-command-button-row">
+              <button class="ghost" id="dashboardRiskWeightBtn">⚖️ 리스크 가중치</button>
+              <button id="refreshDashboardBtn">🔄 새로고침</button>
+            </div>
+            <div class="dashboard-refresh-note" id="dashboardRefreshStamp">데이터 불러오는 중</div>
           </div>
+          <div class="dashboard-hero-summary" id="dashboardHeroSummary"></div>
         </section>
         <section class="dashboard-kpis" id="dashboardKpis" data-dashboard-views="all,overview"></section>
         <section class="dashboard-grid dashboard-grid-2 dashboard-modern-grid" data-dashboard-views="all,overview,risk">
-          <article class="card dash-card dashboard-modern-card">
+          <article class="card dash-card dashboard-modern-card tone-health">
             <div class="dash-head">
               <h2>운영 헬스 스코어</h2>
               <span class="dash-sub" id="healthScoreMeta">-</span>
@@ -57,7 +63,7 @@
             </div>
             <div class="page-sub" id="healthScoreNote">데이터 계산 중</div>
           </article>
-          <article class="card dash-card dashboard-modern-card">
+          <article class="card dash-card dashboard-modern-card tone-trend">
             <div class="dash-head">
               <h2>월별 등록 스파크라인</h2>
               <span class="dash-sub" id="monthlyDeltaBadge">-</span>
@@ -65,7 +71,7 @@
             <div class="sparkline" id="monthlySparkline"></div>
             <div class="page-sub" id="monthlySparklineMeta">최근 흐름을 계산 중입니다.</div>
           </article>
-          <article class="card dash-card dashboard-modern-card">
+          <article class="card dash-card dashboard-modern-card tone-heat">
             <div class="dash-head">
               <h2>우선 대응 히트맵</h2>
               <span class="dash-sub">긴급도 기준</span>
@@ -74,7 +80,7 @@
           </article>
         </section>
         <section class="dashboard-grid dashboard-grid-main" data-dashboard-views="all,overview">
-          <article class="card dash-card">
+          <article class="card dash-card tone-distribution">
             <div class="dash-head">
               <h2>자산 상태 믹스</h2>
               <span class="dash-sub" id="statusCoverageBadge">-</span>
@@ -82,14 +88,14 @@
             <div class="dashboard-stack" id="statusMixBar"></div>
             <ul class="metric-list dashboard-metric-list" id="statusDistList"></ul>
           </article>
-          <article class="card dash-card">
+          <article class="card dash-card tone-catalog">
             <div class="dash-head">
               <h2>자산유형 분포</h2>
               <label class="dash-toggle"><input type="checkbox" id="assetTypeIncludeZeroChk" /> 0건 포함</label>
             </div>
             <ul class="metric-list dashboard-metric-list" id="assetTypeDistList"></ul>
           </article>
-          <article class="card dash-card">
+          <article class="card dash-card tone-timeline">
             <div class="dash-head">
               <h2>월별 등록 추이</h2>
               <span class="dash-sub">최근 6개월</span>
@@ -98,7 +104,7 @@
           </article>
         </section>
         <section class="dashboard-grid dashboard-grid-2" data-dashboard-views="all,overview,operations">
-          <article class="card dash-card">
+          <article class="card dash-card tone-hotspot">
             <div class="dash-head">
               <h2>집중 구간</h2>
               <span class="dash-sub">분류/위치 TOP 5</span>
@@ -114,7 +120,7 @@
               </div>
             </div>
           </article>
-          <article class="card dash-card">
+          <article class="card dash-card tone-deadline">
             <div class="dash-head">
               <h2>만료/종료 임박</h2>
               <div class="dashboard-inline-metrics" id="dueSoonSummary"></div>
@@ -130,14 +136,14 @@
           </article>
         </section>
         <section class="dashboard-grid dashboard-grid-2" data-dashboard-views="all,operations">
-          <article class="card dash-card">
+          <article class="card dash-card tone-ops">
             <div class="dash-head">
               <h2>운영 인사이트</h2>
               <span class="dash-sub">실시간 계산 지표</span>
             </div>
             <ul class="metric-list dashboard-metric-list" id="operationalInsightList"></ul>
           </article>
-          <article class="card dash-card">
+          <article class="card dash-card tone-quality">
             <div class="dash-head">
               <h2>데이터 품질</h2>
               <span class="dash-sub">입력 완성도</span>
@@ -146,14 +152,14 @@
           </article>
         </section>
         <section class="dashboard-grid dashboard-grid-2" data-dashboard-views="all,risk">
-          <article class="card dash-card">
+          <article class="card dash-card tone-risk">
             <div class="dash-head">
               <h2>위험관리 지표</h2>
               <span class="dash-sub">리스크 조기탐지</span>
             </div>
             <ul class="metric-list dashboard-metric-list" id="riskMetricList"></ul>
           </article>
-          <article class="card dash-card">
+          <article class="card dash-card tone-alert">
             <div class="dash-head">
               <h2>고위험 자산 TOP 10</h2>
               <span class="dash-sub">위험점수 기준</span>
@@ -168,7 +174,7 @@
             </div>
           </article>
         </section>
-        <section class="card dash-card" data-dashboard-views="all,operations">
+        <section class="card dash-card tone-recent" data-dashboard-views="all,operations">
           <div class="dash-head">
             <h2>최근 등록 자산</h2>
             <span class="dash-sub">최신 10건</span>
@@ -186,7 +192,7 @@
     </div>
     <div id="toast" class="toast hidden"></div>
     <script src="/static/console.common.js?v=20260318b"></script>
-    <script src="/static/console.js?v=20260318b"></script>
+    <script src="/static/console.js?v=20260319k"></script>
     <script src="/static/console.page.js?v=20260318b"></script>
   </body>
 </html>

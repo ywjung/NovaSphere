@@ -36,6 +36,30 @@ def _create_vendor(client: TestClient, name: str):
     return response.json()
 
 
+def _create_category(client: TestClient, name: str):
+    response = client.post("/api/v1/categories", json={"name": name})
+    assert response.status_code == 200
+    return response.json()
+
+
+def _create_location(client: TestClient, name: str):
+    response = client.post("/api/v1/locations", json={"name": name})
+    assert response.status_code == 200
+    return response.json()
+
+
+def _create_work_group(client: TestClient, name: str):
+    response = client.post("/api/v1/work-groups", json={"name": name})
+    assert response.status_code == 200
+    return response.json()
+
+
+def _create_stock_type(client: TestClient, name: str):
+    response = client.post("/api/v1/stock-types", json={"name": name})
+    assert response.status_code == 200
+    return response.json()
+
+
 def test_assets_page_returns_paginated_rows():
     with TestClient(app) as client:
         _login(client)
@@ -75,6 +99,72 @@ def test_assets_page_note_filter_uses_asset_meta():
         assert len(payload["items"]) == 1
         assert payload["items"][0]["asset_tag"] == f"pytest-meta-{suffix}-1"
         assert payload["items"][0]["asset_meta"]["자산소유"] == "자체"
+
+
+def test_assets_page_searches_reference_names():
+    with TestClient(app) as client:
+        _login(client)
+        _seed_reference_data(client)
+        suffix = uuid4().hex[:8]
+        category = _create_category(client, f"검색분류-{suffix}")
+        location = _create_location(client, f"검색위치-{suffix}")
+        work_group = _create_work_group(client, f"검색업무-{suffix}")
+        stock_type = _create_stock_type(client, f"검색재고-{suffix}")
+        created = _create_asset(
+            client,
+            f"pytest-ref-search-{suffix}",
+            f"pytest-ref-search-asset-{suffix}",
+            category_id=category["id"],
+            location_id=location["id"],
+            work_group_id=work_group["id"],
+            stock_type_id=stock_type["id"],
+        )
+
+        for query_text in (category["name"], location["name"], work_group["name"], stock_type["name"]):
+            response = client.get("/api/v1/assets/page", params={"q": query_text, "page": 1, "page_size": 50})
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["total"] == 1
+            assert payload["items"][0]["asset_tag"] == created["asset_tag"]
+
+
+def test_assets_page_supports_reference_sort_keys_for_page_and_export():
+    with TestClient(app) as client:
+        _login(client)
+        _seed_reference_data(client)
+        suffix = uuid4().hex[:8]
+        vendor_a = _create_vendor(client, f"AlphaVendor-{suffix}")
+        vendor_z = _create_vendor(client, f"ZuluVendor-{suffix}")
+        prefix = f"pytest-vendor-sort-{suffix}"
+
+        first = _create_asset(client, f"{prefix}-1", "vendor sort one", vendor_id=vendor_z["id"])
+        second = _create_asset(client, f"{prefix}-2", "vendor sort two", vendor_id=vendor_a["id"])
+
+        asc_response = client.get(
+            "/api/v1/assets/page",
+            params={"q": prefix, "page": 1, "page_size": 50, "sort_by": "vendor", "sort_order": "asc"},
+        )
+        assert asc_response.status_code == 200
+        asc_items = asc_response.json()["items"]
+        assert [item["asset_tag"] for item in asc_items[:2]] == [second["asset_tag"], first["asset_tag"]]
+
+        desc_response = client.get(
+            "/api/v1/assets/page",
+            params={"q": prefix, "page": 1, "page_size": 50, "sort_by": "vendor", "sort_order": "desc"},
+        )
+        assert desc_response.status_code == 200
+        desc_items = desc_response.json()["items"]
+        assert [item["asset_tag"] for item in desc_items[:2]] == [first["asset_tag"], second["asset_tag"]]
+
+        export_response = client.get(
+            "/api/v1/assets/export-excel",
+            params={"q": prefix, "sort_by": "vendor", "sort_order": "asc"},
+        )
+        assert export_response.status_code == 200
+        assert (
+            export_response.headers["content-type"]
+            == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
 
 
 def test_update_asset_accepts_asset_meta_and_legacy_list_header():
@@ -191,6 +281,35 @@ def test_asset_create_trims_required_fields_and_rejects_blank_values():
         assert blank_response.json()["detail"] == "자산태그는 비워둘 수 없습니다."
 
 
+def test_asset_create_context_returns_field_layout_and_reference_catalog():
+    with TestClient(app) as client:
+        _login(client)
+        _seed_reference_data(client)
+        suffix = uuid4().hex[:8]
+
+        create_tab = client.post("/api/v1/custom-reference-tabs", json={"name": f"운영분류-{suffix}"})
+        assert create_tab.status_code == 200
+        custom_tab = create_tab.json()
+
+        create_item = client.post(
+            f"/api/v1/custom-reference-tabs/{custom_tab['id']}/items",
+            json={"name": f"핵심-{suffix}", "description": "critical"},
+        )
+        assert create_item.status_code == 200
+
+        response = client.get("/api/v1/assets/create-context")
+        assert response.status_code == 200
+        payload = response.json()
+
+        field_keys = {item["field_key"] for item in payload["field_layout"]}
+        assert "asset_tag" in field_keys
+        assert "name" in field_keys
+        assert isinstance(payload["reference_catalog"]["categories"], list)
+        custom_bundle = next(row for row in payload["reference_catalog"]["custom_tabs"] if row["id"] == custom_tab["id"])
+        assert custom_bundle["name"] == f"운영분류-{suffix}"
+        assert custom_bundle["items"][0]["name"] == f"핵심-{suffix}"
+
+
 def test_asset_update_trims_required_fields():
     with TestClient(app) as client:
         _login(client)
@@ -236,6 +355,77 @@ def test_asset_create_rejects_invalid_reference_ids():
         assert stock_type_response.json()["detail"] == "기준정보에 등록된 재고 형태만 선택할 수 있습니다."
 
 
+def test_asset_create_rejects_invalid_custom_reference_selection_when_reference_tab_exists():
+    with TestClient(app) as client:
+        _login(client)
+        _seed_reference_data(client)
+        suffix = uuid4().hex[:8]
+        created_tab_id = None
+        created_item_names: list[str] = []
+
+        with SessionLocal() as db:
+            ownership_tab = db.query(models.CustomReferenceTab).filter(models.CustomReferenceTab.name == "자산소유권").first()
+            if not ownership_tab:
+                ownership_tab = models.CustomReferenceTab(key=f"ownership-{suffix}", name="자산소유권", sort_order=1)
+                db.add(ownership_tab)
+                db.flush()
+                created_tab_id = ownership_tab.id
+            existing_names = {
+                row[0]
+                for row in db.query(models.CustomReferenceItem.name)
+                .filter(models.CustomReferenceItem.tab_id == ownership_tab.id)
+                .all()
+            }
+            required_names = [f"리스-{suffix}"]
+            next_order = (
+                db.query(models.CustomReferenceItem.sort_order)
+                .filter(models.CustomReferenceItem.tab_id == ownership_tab.id)
+                .order_by(models.CustomReferenceItem.sort_order.desc(), models.CustomReferenceItem.id.desc())
+                .first()
+            )
+            sort_order = int(next_order[0]) if next_order else 0
+            for item_name in required_names:
+                if item_name in existing_names:
+                    continue
+                sort_order += 1
+                created_item_names.append(item_name)
+                db.add(
+                    models.CustomReferenceItem(
+                        tab_id=ownership_tab.id,
+                        name=item_name,
+                        sort_order=sort_order,
+                    )
+                )
+            db.commit()
+
+        try:
+            invalid_response = client.post(
+                "/api/v1/assets",
+                json={"asset_tag": f"pytest-invalid-ownership-{suffix}", "name": "invalid ownership", "ownership_name": "미등록"},
+            )
+            assert invalid_response.status_code == 400
+            assert invalid_response.json()["detail"] == "기준정보에 등록된 자산소유권만 선택할 수 있습니다."
+
+            valid_response = client.post(
+                "/api/v1/assets",
+                json={"asset_tag": f"pytest-valid-ownership-{suffix}", "name": "valid ownership", "ownership_name": f"리스-{suffix}"},
+            )
+            assert valid_response.status_code == 200
+            assert valid_response.json()["ownership_name"] == f"리스-{suffix}"
+        finally:
+            with SessionLocal() as db:
+                if created_item_names:
+                    db.query(models.CustomReferenceItem).filter(
+                        models.CustomReferenceItem.tab_id == (created_tab_id or ownership_tab.id),
+                        models.CustomReferenceItem.name.in_(created_item_names),
+                    ).delete(synchronize_session=False)
+                if created_tab_id is not None:
+                    db.query(models.CustomReferenceTab).filter(models.CustomReferenceTab.id == created_tab_id).delete(
+                        synchronize_session=False
+                    )
+                db.commit()
+
+
 def test_asset_create_duplicate_tag_returns_400():
     with TestClient(app) as client:
         _login(client)
@@ -247,6 +437,54 @@ def test_asset_create_duplicate_tag_returns_400():
         duplicate_response = client.post("/api/v1/assets", json={"asset_tag": asset_tag, "name": "second asset"})
         assert duplicate_response.status_code == 400
         assert duplicate_response.json()["detail"] == "중복된 자산태그이거나 유효하지 않은 값입니다."
+
+
+def test_asset_create_enforces_active_required_meta_field_definition():
+    with TestClient(app) as client:
+        _login(client)
+        _seed_reference_data(client)
+        suffix = uuid4().hex[:8]
+        field_key = f"rack_slot_{suffix}"
+
+        create_field_response = client.post(
+            "/api/v1/asset-field-definitions",
+            json={
+                "field_key": field_key,
+                "label": "RACK 슬롯",
+                "section_key": "infra",
+                "storage_kind": "meta",
+                "data_type": "text",
+                "input_type": "text",
+                "is_required": True,
+            },
+        )
+        assert create_field_response.status_code == 200
+        created_field = create_field_response.json()
+
+        try:
+            missing_response = client.post(
+                "/api/v1/assets",
+                json={"asset_tag": f"pytest-required-meta-missing-{suffix}", "name": "missing meta"},
+            )
+            assert missing_response.status_code == 400
+            assert missing_response.json()["detail"] == "RACK 슬롯은(는) 필수 입력입니다."
+
+            create_response = client.post(
+                "/api/v1/assets",
+                json={
+                    "asset_tag": f"pytest-required-meta-{suffix}",
+                    "name": "with meta",
+                    "asset_meta": {field_key: "A-01"},
+                },
+            )
+            assert create_response.status_code == 200
+            assert create_response.json()["asset_meta"][field_key] == "A-01"
+        finally:
+            deactivate_response = client.patch(
+                f"/api/v1/asset-field-definitions/{created_field['id']}",
+                json={"is_active": False},
+            )
+            assert deactivate_response.status_code == 200
 
 
 def test_asset_cannot_be_assigned_twice_without_checkin():

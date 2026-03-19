@@ -261,3 +261,93 @@ def test_reference_tab_labels_and_group_order_can_be_customized():
         reset_label = client.delete("/api/v1/reference-tabs/labels/asset-status")
         assert reset_label.status_code == 200
         assert reset_label.json()["labels"]["asset-status"] == baseline_label
+
+
+def test_reference_catalog_returns_labels_order_and_custom_items_in_one_response():
+    with TestClient(app) as client:
+        _login(client)
+        suffix = uuid4().hex[:8]
+
+        create_tab = client.post("/api/v1/custom-reference-tabs", json={"name": f"운영분류-{suffix}"})
+        assert create_tab.status_code == 200
+        custom_tab = create_tab.json()
+
+        create_item = client.post(
+            f"/api/v1/custom-reference-tabs/{custom_tab['id']}/items",
+            json={"name": f"핵심-{suffix}", "description": "critical"},
+        )
+        assert create_item.status_code == 200
+
+        patch_label = client.patch(
+            "/api/v1/reference-tabs/labels/asset-status",
+            json={"label": f"운영상태-{suffix}"},
+        )
+        assert patch_label.status_code == 200
+
+        patch_tab_order = client.patch(
+            "/api/v1/reference-tabs/order",
+            json={"order": ["stock-type", "asset-status"]},
+        )
+        assert patch_tab_order.status_code == 200
+
+        patch_group_order = client.patch(
+            "/api/v1/reference-groups/order",
+            json={"order": [f"custom:{custom_tab['id']}", "default:stock-type", "default:asset-status"]},
+        )
+        assert patch_group_order.status_code == 200
+
+        catalog_response = client.get("/api/v1/reference-catalog")
+        assert catalog_response.status_code == 200
+        payload = catalog_response.json()
+
+        assert payload["labels"]["asset-status"] == f"운영상태-{suffix}"
+        assert payload["tab_order"][:2] == ["stock-type", "asset-status"]
+        assert payload["group_order"][:3] == [
+            f"custom:{custom_tab['id']}",
+            "default:stock-type",
+            "default:asset-status",
+        ]
+        assert isinstance(payload["categories"], list)
+        assert isinstance(payload["asset_statuses"], list)
+        custom_bundle = next(row for row in payload["custom_tabs"] if row["id"] == custom_tab["id"])
+        assert custom_bundle["name"] == f"운영분류-{suffix}"
+        assert custom_bundle["item_count"] == 1
+        assert len(custom_bundle["items"]) == 1
+        assert custom_bundle["items"][0]["name"] == f"핵심-{suffix}"
+
+
+def test_reference_groups_catalog_supports_hiding_and_restoring_empty_default_group():
+    with TestClient(app) as client:
+        _login(client)
+
+        catalog_response = client.get("/api/v1/reference-groups")
+        assert catalog_response.status_code == 200
+        catalog = catalog_response.json()
+
+        blocked_default = next(row for row in catalog if row["kind"] == "default" and int(row["item_count"]) > 0)
+
+        blocked_delete = client.delete(f"/api/v1/reference-tabs/{blocked_default['key']}")
+        assert blocked_delete.status_code == 400
+        assert "기준정보가 없어야 삭제할 수 있습니다." in blocked_delete.json()["detail"]
+
+        with SessionLocal() as db:
+            hidden_row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == "reference_tab_hidden").first()
+            if hidden_row:
+                hidden_row.setting_value = '["category"]'
+            else:
+                db.add(models.AppSetting(setting_key="reference_tab_hidden", setting_value='["category"]'))
+            db.commit()
+
+        catalog_after_hide = client.get("/api/v1/reference-groups")
+        assert catalog_after_hide.status_code == 200
+        hidden_group = next(row for row in catalog_after_hide.json() if row["kind"] == "default" and row["key"] == "category")
+        assert hidden_group["is_visible"] is False
+
+        restore_response = client.post("/api/v1/reference-tabs/category/restore")
+        assert restore_response.status_code == 200
+        assert "category" in restore_response.json()["order"]
+
+        catalog_after_restore = client.get("/api/v1/reference-groups")
+        assert catalog_after_restore.status_code == 200
+        restored_row = next(row for row in catalog_after_restore.json() if row["kind"] == "default" and row["key"] == "category")
+        assert restored_row["is_visible"] is True

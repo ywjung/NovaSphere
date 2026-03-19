@@ -8,13 +8,15 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
+from html import escape
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from zipfile import BadZipFile
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -67,6 +69,11 @@ DEFAULT_DASHBOARD_RISK_WEIGHTS = {
     "age_over_5y": 14,
     "retired_discount": 8,
 }
+ASSET_SORT_QUERY_PATTERN = (
+    "^(id|fixed_asset_number|asset_tag|name|serial_number|model_number|asset_type|status|category|vendor|"
+    "ownership_ref|asset_ownership|location|work_group|stock_type|purchase_date|purchase_cost|"
+    "contract_end_date|created_at)$"
+)
 
 
 @asynccontextmanager
@@ -97,7 +104,7 @@ LOGIN_ATTEMPT_WINDOW_SECONDS = max(1, settings.login_attempt_window_seconds)
 LOGIN_LOCKOUT_SECONDS = max(1, settings.login_lockout_seconds)
 WRITER_ROLES = {"admin", "asset_manager"}
 WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
-WRITE_PATH_EXCEPTIONS = {"/api/v1/auth/touch", "/api/v1/auth/change-password"}
+WRITE_PATH_EXCEPTIONS = {"/api/v1/auth/touch", "/api/v1/auth/change-password", "/api/v1/auth/me"}
 _LOGIN_ATTEMPT_LOCK = threading.Lock()
 _LOGIN_ATTEMPT_STATE: dict[str, dict[str, float]] = {}
 
@@ -337,6 +344,79 @@ def _login_attempt_key(request: Request, username: str) -> str:
     return f"{_client_ip(request)}|{username.strip().lower()[:120]}"
 
 
+def _sanitize_login_username(value: str | None) -> str:
+    return str(value or "").strip()[:120]
+
+
+def _safe_next_path(raw_value: str | None) -> str | None:
+    candidate = str(raw_value or "").strip()
+    if not candidate:
+        return None
+    parsed = urlsplit(candidate)
+    if parsed.scheme or parsed.netloc:
+        return None
+    if not candidate.startswith("/") or candidate.startswith("//"):
+        return None
+    if candidate.startswith("/login") or candidate.startswith("/logout"):
+        return None
+    return candidate
+
+
+def _request_path_with_query(request: Request) -> str:
+    return request.url.path + (f"?{request.url.query}" if request.url.query else "")
+
+
+def _login_redirect_url(
+    *,
+    error: str | None = None,
+    username: str | None = None,
+    next_path: str | None = None,
+    retry_after_seconds: int | None = None,
+) -> str:
+    params: dict[str, str] = {}
+    if error:
+        params["error"] = error
+    safe_username = _sanitize_login_username(username)
+    if safe_username:
+        params["username"] = safe_username
+    safe_next = _safe_next_path(next_path)
+    if safe_next:
+        params["next"] = safe_next
+    if error == "locked" and retry_after_seconds and int(retry_after_seconds) > 0:
+        params["retry_after"] = str(int(retry_after_seconds))
+    return "/login" + (f"?{urlencode(params)}" if params else "")
+
+
+def _render_login_page(
+    *,
+    error: str | None = None,
+    username: str | None = None,
+    next_path: str | None = None,
+    retry_after_seconds: int | None = None,
+) -> HTMLResponse:
+    error_message = ""
+    if error == "locked":
+        retry_after = max(1, int(retry_after_seconds or 0))
+        error_message = f"로그인 시도가 너무 많아 잠시 잠겼습니다. {retry_after}초 후 다시 시도해주세요."
+    elif error == "csrf":
+        error_message = "로그인 요청이 올바르지 않습니다. 다시 로그인 화면에서 시도해주세요."
+    elif error == "1":
+        error_message = "아이디 또는 비밀번호가 올바르지 않습니다."
+
+    template = (static_dir / "login.html").read_text(encoding="utf-8")
+    html = (
+        template.replace("__LOGIN_ERROR_CLASS__", "show" if error_message else "")
+        .replace("__LOGIN_ERROR_MESSAGE__", escape(error_message))
+        .replace("__LOGIN_USERNAME__", escape(_sanitize_login_username(username), quote=True))
+        .replace("__LOGIN_NEXT__", escape(_safe_next_path(next_path) or "", quote=True))
+    )
+    response = HTMLResponse(content=html)
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
+
+
 def _is_login_locked(key: str) -> tuple[bool, int]:
     now = time.time()
     with _LOGIN_ATTEMPT_LOCK:
@@ -352,7 +432,7 @@ def _is_login_locked(key: str) -> tuple[bool, int]:
     return False, 0
 
 
-def _register_login_failure(key: str):
+def _register_login_failure(key: str) -> tuple[bool, int]:
     now = time.time()
     with _LOGIN_ATTEMPT_LOCK:
         state = _LOGIN_ATTEMPT_STATE.get(key)
@@ -364,6 +444,10 @@ def _register_login_failure(key: str):
         if state["count"] >= LOGIN_MAX_ATTEMPTS:
             state["locked_until"] = now + LOGIN_LOCKOUT_SECONDS
         _LOGIN_ATTEMPT_STATE[key] = state
+        locked_until = float(state.get("locked_until", 0))
+    if locked_until > now:
+        return True, int(max(1, locked_until - now))
+    return False, 0
 
 
 def _clear_login_failures(key: str):
@@ -429,6 +513,29 @@ def _ensure_default_admin_user():
         db.commit()
 
 
+def _build_auth_me_payload(*, current_user: models.AppUser, remaining_seconds: int) -> dict[str, object]:
+    return {
+        "username": current_user.username,
+        "display_name": current_user.display_name,
+        "role": current_user.role,
+        "session_expires_in_seconds": remaining_seconds,
+        "session_ttl_seconds": SESSION_TTL_SECONDS,
+        "created_at": current_user.created_at,
+        "is_default_admin": current_user.username == settings.auth_username,
+    }
+
+
+def _normalize_admin_username(raw_value: str | None) -> str:
+    username = str(raw_value or "").strip()
+    if not username:
+        raise HTTPException(status_code=400, detail="아이디는 필수입니다.")
+    if len(username) > 120:
+        raise HTTPException(status_code=400, detail="아이디는 120자 이하여야 합니다.")
+    if any(char.isspace() for char in username):
+        raise HTTPException(status_code=400, detail="아이디에는 공백을 포함할 수 없습니다.")
+    return username
+
+
 def _active_admin_count(db: Session) -> int:
     return (
         db.query(func.count(models.AppUser.id))
@@ -436,6 +543,40 @@ def _active_admin_count(db: Session) -> int:
         .scalar()
         or 0
     )
+
+
+def _serialize_admin_user(user: models.AppUser, *, current_user: models.AppUser, active_admin_count: int) -> dict[str, object]:
+    is_current_user = user.id == current_user.id
+    is_default_admin = user.username == settings.auth_username
+    is_last_active_admin = user.role == "admin" and user.is_active and active_admin_count <= 1
+    can_change_role = not is_current_user and not is_last_active_admin
+    can_toggle_active = not is_current_user and not is_last_active_admin
+    can_reset_password = not is_current_user
+    can_delete = not is_current_user and not is_default_admin and not is_last_active_admin
+
+    notes: list[str] = []
+    if is_current_user:
+        notes.append("현재 로그인한 계정은 권한/활성 상태를 바꾸거나 관리자 비밀번호 재설정을 사용할 수 없습니다.")
+    if is_default_admin:
+        notes.append("기본 admin 계정은 삭제할 수 없습니다.")
+    if is_last_active_admin:
+        notes.append("마지막 활성 관리자 계정은 권한 변경, 비활성화, 삭제할 수 없습니다.")
+
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.display_name,
+        "role": user.role,
+        "is_active": user.is_active,
+        "created_at": user.created_at,
+        "is_current_user": is_current_user,
+        "is_default_admin": is_default_admin,
+        "can_change_role": can_change_role,
+        "can_toggle_active": can_toggle_active,
+        "can_reset_password": can_reset_password,
+        "can_delete": can_delete,
+        "management_note": " ".join(notes) if notes else None,
+    }
 
 
 def _reference_tab_setting_key(tab_key: str) -> str:
@@ -525,6 +666,24 @@ def _reference_group_token_custom(tab_id: int) -> str:
     return f"custom:{tab_id}"
 
 
+def _get_hidden_reference_tab_keys(db: Session) -> list[str]:
+    hidden_rows = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_HIDDEN_SETTING_KEY).first()
+    if not hidden_rows or not hidden_rows.setting_value.strip():
+        return []
+    try:
+        parsed_hidden = json.loads(hidden_rows.setting_value)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed_hidden, list):
+        return []
+    hidden: list[str] = []
+    for item in parsed_hidden:
+        key = str(item)
+        if key in REFERENCE_TAB_DEFAULT_LABELS and key not in hidden:
+            hidden.append(key)
+    return hidden
+
+
 def _get_reference_group_order(db: Session) -> list[str]:
     default_order = _get_reference_tab_order(db)
     custom_ids = [row[0] for row in db.query(models.CustomReferenceTab.id).order_by(models.CustomReferenceTab.sort_order.asc(), models.CustomReferenceTab.id.asc()).all()]
@@ -546,6 +705,67 @@ def _get_reference_group_order(db: Session) -> list[str]:
         if token not in filtered:
             filtered.append(token)
     return filtered
+
+
+def _build_reference_group_rows(db: Session) -> list[dict[str, object]]:
+    labels = _get_reference_tab_labels(db)
+    visible_default_order = _get_reference_tab_order(db)
+    hidden_default_keys = [key for key in REFERENCE_TAB_DEFAULT_LABELS.keys() if key not in set(visible_default_order)]
+    default_counts = _default_reference_tab_counts(db)
+    custom_rows = (
+        db.query(models.CustomReferenceTab, func.count(models.CustomReferenceItem.id).label("item_count"))
+        .outerjoin(models.CustomReferenceItem, models.CustomReferenceItem.tab_id == models.CustomReferenceTab.id)
+        .group_by(models.CustomReferenceTab.id)
+        .order_by(models.CustomReferenceTab.sort_order.asc(), models.CustomReferenceTab.id.asc())
+        .all()
+    )
+
+    visible_by_token: dict[str, dict[str, object]] = {}
+    for key in visible_default_order:
+        token = _reference_group_token_default(key)
+        visible_by_token[token] = {
+            "kind": "default",
+            "key": key,
+            "id": None,
+            "name": labels.get(key) or REFERENCE_TAB_DEFAULT_LABELS.get(key) or key,
+            "item_count": int(default_counts.get(key, 0)),
+            "is_visible": True,
+            "order_token": token,
+        }
+
+    for tab, item_count in custom_rows:
+        token = _reference_group_token_custom(tab.id)
+        visible_by_token[token] = {
+            "kind": "custom",
+            "key": None,
+            "id": tab.id,
+            "name": tab.name,
+            "item_count": int(item_count or 0),
+            "is_visible": True,
+            "order_token": token,
+        }
+
+    ordered_visible: list[dict[str, object]] = []
+    for token in _get_reference_group_order(db):
+        row = visible_by_token.get(token)
+        if row:
+            ordered_visible.append(row)
+
+    hidden_rows: list[dict[str, object]] = []
+    for key in hidden_default_keys:
+        hidden_rows.append(
+            {
+                "kind": "default",
+                "key": key,
+                "id": None,
+                "name": labels.get(key) or REFERENCE_TAB_DEFAULT_LABELS.get(key) or key,
+                "item_count": int(default_counts.get(key, 0)),
+                "is_visible": False,
+                "order_token": _reference_group_token_default(key),
+            }
+        )
+
+    return ordered_visible + hidden_rows
 
 
 def _persist_reference_group_order(db: Session, order: list[str]) -> list[str]:
@@ -644,7 +864,8 @@ async def auth_middleware(request: Request, call_next):
     if (path.startswith("/app") or path.startswith("/api/v1")) and current_user is None:
         if path.startswith("/api/v1"):
             return _apply_security_headers(request, JSONResponse(status_code=401, content={"detail": "로그인이 필요합니다."}))
-        return _apply_security_headers(request, RedirectResponse(url="/login", status_code=303))
+        login_url = _login_redirect_url(next_path=_request_path_with_query(request))
+        return _apply_security_headers(request, RedirectResponse(url=login_url, status_code=303))
 
     if (
         path.startswith("/api/v1")
@@ -987,24 +1208,53 @@ def health_check():
 
 @app.get("/login", tags=["Pages"])
 def login_page(request: Request):
+    next_path = _safe_next_path(request.query_params.get("next"))
     if _is_authenticated(request):
-        return RedirectResponse(url="/app", status_code=303)
-    return FileResponse(static_dir / "login.html")
+        return RedirectResponse(url=next_path or "/app", status_code=303)
+    return _render_login_page(
+        error=request.query_params.get("error"),
+        username=request.query_params.get("username"),
+        next_path=next_path,
+        retry_after_seconds=request.query_params.get("retry_after"),
+    )
 
 
 @app.post("/login", tags=["Pages"])
-def login_action(request: Request, username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
-    username = username.strip()
+def login_action(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+    next: str | None = Form(None),
+    db: Session = Depends(get_db),
+):
+    username = _sanitize_login_username(username)
+    next_path = _safe_next_path(next)
     attempt_key = _login_attempt_key(request, username)
-    locked, _ = _is_login_locked(attempt_key)
+    locked, retry_after_seconds = _is_login_locked(attempt_key)
     if locked:
-        return RedirectResponse(url="/login?error=locked", status_code=303)
+        return RedirectResponse(
+            url=_login_redirect_url(
+                error="locked",
+                username=username,
+                next_path=next_path,
+                retry_after_seconds=retry_after_seconds,
+            ),
+            status_code=303,
+        )
     user = db.query(models.AppUser).filter(models.AppUser.username == username).first()
     if not user or not user.is_active or not _verify_password(password, user.password_hash):
-        _register_login_failure(attempt_key)
-        return RedirectResponse(url="/login?error=1", status_code=303)
+        locked_now, locked_retry_after = _register_login_failure(attempt_key)
+        return RedirectResponse(
+            url=_login_redirect_url(
+                error="locked" if locked_now else "1",
+                username=username,
+                next_path=next_path,
+                retry_after_seconds=locked_retry_after,
+            ),
+            status_code=303,
+        )
     _clear_login_failures(attempt_key)
-    response = RedirectResponse(url="/app", status_code=303)
+    response = RedirectResponse(url=next_path or "/app", status_code=303)
     _set_session_cookie(response, request, user.username)
     return response
 
@@ -1014,6 +1264,9 @@ def logout():
     response = RedirectResponse(url="/login", status_code=303)
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")
     response.delete_cookie(CSRF_COOKIE_NAME, path="/")
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
     return response
 
 
@@ -1021,28 +1274,32 @@ def logout():
 def auth_me(request: Request, current_user: models.AppUser = Depends(get_current_user)):
     payload = _session_payload_or_401(request)
     remaining_seconds = max(0, int(payload.get("exp", 0)) - int(time.time()))
-    return {
-        "username": current_user.username,
-        "display_name": current_user.display_name,
-        "role": current_user.role,
-        "session_expires_in_seconds": remaining_seconds,
-        "session_ttl_seconds": SESSION_TTL_SECONDS,
-    }
+    return _build_auth_me_payload(current_user=current_user, remaining_seconds=remaining_seconds)
 
 
 @app.post("/api/v1/auth/touch", response_model=schemas.AuthMeRead, tags=["Auth"])
 def auth_touch(request: Request, current_user: models.AppUser = Depends(get_current_user)):
     response = JSONResponse(
-        content={
-            "username": current_user.username,
-            "display_name": current_user.display_name,
-            "role": current_user.role,
-            "session_expires_in_seconds": SESSION_TTL_SECONDS,
-            "session_ttl_seconds": SESSION_TTL_SECONDS,
-        }
+        content=jsonable_encoder(_build_auth_me_payload(current_user=current_user, remaining_seconds=SESSION_TTL_SECONDS))
     )
     _set_session_cookie(response, request, current_user.username)
     return response
+
+
+@app.patch("/api/v1/auth/me", response_model=schemas.AuthMeRead, tags=["Auth"])
+def auth_update_me(
+    payload: schemas.AuthProfileUpdateRequest,
+    request: Request,
+    current_user: models.AppUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    display_name = payload.display_name
+    current_user.display_name = display_name.strip() if isinstance(display_name, str) and display_name.strip() else None
+    db.commit()
+    db.refresh(current_user)
+    session_payload = _session_payload_or_401(request)
+    remaining_seconds = max(0, int(session_payload.get("exp", 0)) - int(time.time()))
+    return _build_auth_me_payload(current_user=current_user, remaining_seconds=remaining_seconds)
 
 
 @app.post("/api/v1/auth/change-password", status_code=204, tags=["Auth"])
@@ -1061,15 +1318,15 @@ def auth_change_password(
 
 
 @app.get("/api/v1/admin/users", response_model=list[schemas.UserRead], tags=["Admin Users"])
-def admin_list_users(_: models.AppUser = Depends(require_admin), db: Session = Depends(get_db)):
-    return db.query(models.AppUser).order_by(models.AppUser.id.asc()).all()
+def admin_list_users(current_user: models.AppUser = Depends(require_admin), db: Session = Depends(get_db)):
+    users = db.query(models.AppUser).order_by(models.AppUser.id.asc()).all()
+    active_admin_count = _active_admin_count(db)
+    return [_serialize_admin_user(user, current_user=current_user, active_admin_count=active_admin_count) for user in users]
 
 
 @app.post("/api/v1/admin/users", response_model=schemas.UserRead, tags=["Admin Users"])
-def admin_create_user(payload: schemas.UserCreate, _: models.AppUser = Depends(require_admin), db: Session = Depends(get_db)):
-    username = payload.username.strip()
-    if not username:
-        raise HTTPException(status_code=400, detail="username is required")
+def admin_create_user(payload: schemas.UserCreate, current_user: models.AppUser = Depends(require_admin), db: Session = Depends(get_db)):
+    username = _normalize_admin_username(payload.username)
     user = models.AppUser(
         username=username,
         password_hash=_hash_password(payload.password),
@@ -1084,7 +1341,7 @@ def admin_create_user(payload: schemas.UserCreate, _: models.AppUser = Depends(r
         db.rollback()
         raise HTTPException(status_code=400, detail="동일한 username이 이미 존재합니다.") from None
     db.refresh(user)
-    return user
+    return _serialize_admin_user(user, current_user=current_user, active_admin_count=_active_admin_count(db))
 
 
 @app.patch("/api/v1/admin/users/{user_id}", response_model=schemas.UserRead, tags=["Admin Users"])
@@ -1096,9 +1353,17 @@ def admin_update_user(
 ):
     user = db.query(models.AppUser).filter(models.AppUser.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
 
     updates = payload.model_dump(exclude_unset=True)
+    if user.id == current_user.id:
+        if "role" in updates and updates["role"] is not None and updates["role"] != user.role:
+            raise HTTPException(status_code=400, detail="현재 로그인한 계정은 권한 또는 활성 상태를 변경할 수 없습니다.")
+        if "is_active" in updates and updates["is_active"] is not None and updates["is_active"] != user.is_active:
+            raise HTTPException(status_code=400, detail="현재 로그인한 계정은 권한 또는 활성 상태를 변경할 수 없습니다.")
+        if "password" in updates and updates["password"]:
+            raise HTTPException(status_code=400, detail="현재 로그인한 계정의 비밀번호는 내 정보에서 변경해주세요.")
+
     next_role = updates.get("role", user.role)
     next_is_active = updates.get("is_active", user.is_active)
     if user.role == "admin" and (next_role != "admin" or not next_is_active):
@@ -1117,7 +1382,7 @@ def admin_update_user(
 
     db.commit()
     db.refresh(user)
-    return user
+    return _serialize_admin_user(user, current_user=current_user, active_admin_count=_active_admin_count(db))
 
 
 @app.delete("/api/v1/admin/users/{user_id}", status_code=204, tags=["Admin Users"])
@@ -1128,7 +1393,7 @@ def admin_delete_user(
 ):
     user = db.query(models.AppUser).filter(models.AppUser.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
     if user.username == settings.auth_username:
         raise HTTPException(status_code=400, detail="기본 admin 계정은 삭제할 수 없습니다.")
     if user.id == current_user.id:
@@ -1506,6 +1771,14 @@ def get_asset_field_layout(db: Session = Depends(get_db)):
     return crud.list_asset_field_definitions(db, include_inactive=False)
 
 
+@app.get("/api/v1/assets/create-context", response_model=schemas.AssetCreateContextRead, tags=["Assets"])
+def get_asset_create_context(db: Session = Depends(get_db)):
+    return {
+        "field_layout": crud.list_asset_field_definitions(db, include_inactive=False),
+        "reference_catalog": _build_reference_catalog_payload(db),
+    }
+
+
 @app.post("/api/v1/asset-types", response_model=schemas.AssetTypeRead, tags=["Reference Data"])
 def create_asset_type(payload: schemas.AssetTypeCreate, db: Session = Depends(get_db)):
     return crud.create_asset_type_ref(db, payload)
@@ -1687,6 +1960,29 @@ def seed_references_from_sample(db: Session = Depends(get_db)):
     )
 
 
+def _build_reference_catalog_payload(db: Session) -> dict[str, object]:
+    return {
+        "labels": _get_reference_tab_labels(db),
+        "tab_order": _get_reference_tab_order(db),
+        "group_order": _get_reference_group_order(db),
+        "categories": crud.list_categories(db),
+        "vendors": crud.list_vendors(db),
+        "locations": crud.list_locations(db),
+        "work_groups": crud.list_work_groups(db),
+        "stock_types": crud.list_stock_types(db),
+        "asset_types": crud.list_asset_type_refs(db),
+        "asset_statuses": crud.list_asset_status_refs(db),
+        "license_statuses": crud.list_license_status_refs(db),
+        "renewal_cycles": crud.list_renewal_cycle_refs(db),
+        "custom_tabs": crud.list_custom_reference_tab_bundles(db),
+    }
+
+
+@app.get("/api/v1/reference-catalog", response_model=schemas.ReferenceCatalogRead, tags=["Reference Data"])
+def get_reference_catalog(db: Session = Depends(get_db)):
+    return _build_reference_catalog_payload(db)
+
+
 @app.get("/api/v1/reference-tabs/labels", response_model=schemas.ReferenceTabLabelsRead, tags=["Reference Data"])
 def get_reference_tab_labels(db: Session = Depends(get_db)):
     return {"labels": _get_reference_tab_labels(db)}
@@ -1726,15 +2022,7 @@ def get_reference_tab_order(db: Session = Depends(get_db)):
 
 @app.patch("/api/v1/reference-tabs/order", response_model=schemas.ReferenceTabOrderRead, tags=["Reference Data"])
 def update_reference_tab_order(payload: schemas.ReferenceTabOrderUpdate, db: Session = Depends(get_db)):
-    hidden_rows = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_HIDDEN_SETTING_KEY).first()
-    hidden: set[str] = set()
-    if hidden_rows and hidden_rows.setting_value.strip():
-        try:
-            parsed_hidden = json.loads(hidden_rows.setting_value)
-            if isinstance(parsed_hidden, list):
-                hidden = {str(item) for item in parsed_hidden if str(item) in REFERENCE_TAB_DEFAULT_LABELS}
-        except json.JSONDecodeError:
-            hidden = set()
+    hidden = set(_get_hidden_reference_tab_keys(db))
     visible_keys = [key for key in REFERENCE_TAB_DEFAULT_LABELS.keys() if key not in hidden]
     incoming = [str(item) for item in payload.order]
     filtered = [item for item in incoming if item in visible_keys]
@@ -1756,6 +2044,11 @@ def get_reference_group_order(db: Session = Depends(get_db)):
     return {"order": _get_reference_group_order(db)}
 
 
+@app.get("/api/v1/reference-groups", response_model=list[schemas.ReferenceGroupRead], tags=["Reference Data"])
+def list_reference_groups(db: Session = Depends(get_db)):
+    return _build_reference_group_rows(db)
+
+
 @app.patch("/api/v1/reference-groups/order", response_model=schemas.ReferenceGroupOrderRead, tags=["Reference Data"])
 def update_reference_group_order(payload: schemas.ReferenceGroupOrderUpdate, db: Session = Depends(get_db)):
     incoming = [str(item) for item in payload.order]
@@ -1772,16 +2065,24 @@ def delete_reference_tab(tab_key: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=f"기준정보가 없어야 삭제할 수 있습니다. 항목 수: {count}")
 
     hidden_row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_HIDDEN_SETTING_KEY).first()
-    hidden: list[str] = []
-    if hidden_row and hidden_row.setting_value.strip():
-        try:
-            parsed = json.loads(hidden_row.setting_value)
-            if isinstance(parsed, list):
-                hidden = [str(item) for item in parsed if str(item) in REFERENCE_TAB_DEFAULT_LABELS]
-        except json.JSONDecodeError:
-            hidden = []
+    hidden = _get_hidden_reference_tab_keys(db)
     if tab_key not in hidden:
         hidden.append(tab_key)
+    encoded = json.dumps(hidden, ensure_ascii=False)
+    if hidden_row:
+        hidden_row.setting_value = encoded
+    else:
+        db.add(models.AppSetting(setting_key=REFERENCE_TAB_HIDDEN_SETTING_KEY, setting_value=encoded))
+    db.commit()
+    return {"order": _get_reference_tab_order(db)}
+
+
+@app.post("/api/v1/reference-tabs/{tab_key}/restore", response_model=schemas.ReferenceTabOrderRead, tags=["Reference Data"])
+def restore_reference_tab(tab_key: str, db: Session = Depends(get_db)):
+    if tab_key not in REFERENCE_TAB_DEFAULT_LABELS:
+        raise HTTPException(status_code=404, detail="지원하지 않는 탭 키입니다.")
+    hidden_row = db.query(models.AppSetting).filter(models.AppSetting.setting_key == REFERENCE_TAB_HIDDEN_SETTING_KEY).first()
+    hidden = [key for key in _get_hidden_reference_tab_keys(db) if key != tab_key]
     encoded = json.dumps(hidden, ensure_ascii=False)
     if hidden_row:
         hidden_row.setting_value = encoded
@@ -1810,7 +2111,7 @@ def list_assets(
     note_filter: list[str] = Query(default=[]),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    sort_by: str = Query(default="id", pattern="^(id|asset_tag|name|asset_type|status|purchase_date|purchase_cost|contract_end_date|created_at)$"),
+    sort_by: str = Query(default="id", pattern=ASSET_SORT_QUERY_PATTERN),
     sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
 ):
@@ -1856,7 +2157,7 @@ def list_assets_page(
     note_filter: list[str] = Query(default=[]),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=10, le=200),
-    sort_by: str = Query(default="id", pattern="^(id|asset_tag|name|asset_type|status|purchase_date|purchase_cost|contract_end_date|created_at)$"),
+    sort_by: str = Query(default="id", pattern=ASSET_SORT_QUERY_PATTERN),
     sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
 ):
@@ -2266,7 +2567,7 @@ def export_assets_excel(
     work_group_id: int | None = None,
     stock_type_id: int | None = None,
     note_filter: list[str] = Query(default=[]),
-    sort_by: str = Query(default="id", pattern="^(id|asset_tag|name|asset_type|status|purchase_date|purchase_cost|contract_end_date|created_at)$"),
+    sort_by: str = Query(default="id", pattern=ASSET_SORT_QUERY_PATTERN),
     sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
 ):
